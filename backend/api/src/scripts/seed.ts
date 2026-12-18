@@ -11,6 +11,7 @@ import { ConfigError, loadConfig } from '../config/env.js';
 import { createContainer, createMongoRepositories } from '../container.js';
 import { connectDatabase, disconnectDatabase } from '../database/mongo.js';
 import { password as passwordSchema } from '../modules/auth/validation/auth.validation.js';
+import type { LoanProductFields } from '../modules/loanProducts/types/loanProduct.types.js';
 import type { Role } from '../modules/users/types/user.types.js';
 import { createLogger } from '../utils/logger.js';
 
@@ -19,6 +20,54 @@ const DEMO_USERS: { email: string; name: string; role: Role }[] = [
   { email: 'lender@demo.udyamflow.test', name: 'Demo Lender', role: 'LENDER' },
   { email: 'admin@demo.udyamflow.test', name: 'Demo Admin', role: 'ADMIN' },
   { email: 'auditor@demo.udyamflow.test', name: 'Demo Auditor', role: 'AUDITOR' },
+];
+
+/** Synthetic demonstration products. Not real lending terms. */
+export const DEMO_PRODUCTS: LoanProductFields[] = [
+  {
+    productId: 'EDU-LOAN',
+    name: 'Education Loan',
+    description: 'Demo product for tuition and course fees.',
+    minimumAmount: 10_000,
+    maximumAmount: 500_000,
+    minimumTenureMonths: 6,
+    maximumTenureMonths: 60,
+    interestRate: 8.5,
+    status: 'ACTIVE',
+  },
+  {
+    productId: 'SMALL-BIZ',
+    name: 'Small Business Loan',
+    description: 'Demo product for working capital and equipment.',
+    minimumAmount: 50_000,
+    maximumAmount: 1_000_000,
+    minimumTenureMonths: 12,
+    maximumTenureMonths: 84,
+    interestRate: 11,
+    status: 'ACTIVE',
+  },
+  {
+    productId: 'MICRO-ENT',
+    name: 'Micro Enterprise Loan',
+    description: 'Demo product for very small enterprises.',
+    minimumAmount: 10_000,
+    maximumAmount: 200_000,
+    minimumTenureMonths: 6,
+    maximumTenureMonths: 36,
+    interestRate: 12.5,
+    status: 'ACTIVE',
+  },
+  {
+    productId: 'EMERGENCY',
+    name: 'Personal Emergency Loan',
+    description: 'Demo product for short-term emergency needs.',
+    minimumAmount: 5_000,
+    maximumAmount: 100_000,
+    minimumTenureMonths: 3,
+    maximumTenureMonths: 24,
+    interestRate: 14,
+    status: 'ACTIVE',
+  },
 ];
 
 async function main() {
@@ -50,12 +99,22 @@ async function main() {
       await auth.registerUser({ ...u, password: parsed.data });
       console.log(`created  ${u.role.padEnd(9)} ${u.email}`);
     }
+    for (const p of DEMO_PRODUCTS) {
+      if (await repositories.loanProducts.findByProductId(p.productId)) {
+        console.log(`exists   PRODUCT   ${p.productId}`);
+        continue;
+      }
+      await repositories.loanProducts.create(p);
+      console.log(`created  PRODUCT   ${p.productId}`);
+    }
   } finally {
     await disconnectDatabase();
   }
 }
 
-main().catch((err) => {
-  console.error(err instanceof ConfigError || err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+if (process.argv[1]?.endsWith('seed.ts') || process.argv[1]?.endsWith('seed.js')) {
+  main().catch((err) => {
+    console.error(err instanceof ConfigError || err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
+}

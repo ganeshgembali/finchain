@@ -6,7 +6,7 @@ info:
   description: |
     REST API for UDYAMFLOW.
 
-    **Implementation status (Milestone 2):** `Health`, `Authentication` and `Identity` are implemented.
+    **Implementation status (Milestone 3):** `Health`, `Authentication`, `Identity`, `Borrower`, `Loan Products`, `Lender` and loan submission/listing/retrieval are implemented.
     Every other operation is marked `x-status: planned` and prefixed with **[PLANNED]**.
     Planned operations are the agreed contract for the frontend but currently respond with
     `404 NOT_FOUND`. Planned contracts may change before implementation.
@@ -27,11 +27,13 @@ tags:
   - name: Identity
     description: Ed25519-signed demo identity credentials and verification.
   - name: Borrower
-    description: "[PLANNED] Borrower views."
+    description: Borrower profile and dashboard.
+  - name: Loan Products
+    description: Demo loan products (admin-managed).
   - name: Loans
-    description: "[PLANNED] Loan applications, AI risk assessment and decisions."
+    description: Loan applications. Submission, listing and retrieval are implemented. Risk assessment and decisions are [PLANNED].
   - name: Lender
-    description: "[PLANNED] Lender views."
+    description: Lender dashboard and application queue.
   - name: Progressive Lending
     description: "[PLANNED] Repayments and tranche disbursement."
   - name: Documents
@@ -287,31 +289,224 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /borrower/profile:
+    get:
+      tags: [Borrower]
+      operationId: getBorrowerProfile
+      summary: Get the caller's borrower profile (BORROWER)
+      description: Returns `404 PROFILE_NOT_FOUND` until the profile has been created with PUT.
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/BorrowerProfile' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Borrower]
+      operationId: putBorrowerProfile
+      summary: Create or replace the caller's borrower profile (BORROWER)
+      description: |
+        Full replacement: every field is required. Returns `201` when the profile is created and `200` when it is updated.
+        The owner is always the authenticated user; a `userId` in the body is rejected.
+        Synthetic data only. Do not submit Aadhaar, PAN or bank details.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BorrowerProfileInput' }
+            example:
+              monthlyIncome: 45000
+              existingMonthlyObligations: 5000
+              repaymentHistoryScore: 82
+              incomeStability: 75
+              cashFlowVariability: 30
+              employmentOrBusinessType: SELF_EMPLOYED
+      responses:
+        '200':
+          description: Profile updated.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/BorrowerProfile' }
+        '201':
+          description: Profile created.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/BorrowerProfile' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /borrower/dashboard:
     get:
       tags: [Borrower]
       operationId: getBorrowerDashboard
-      summary: "[PLANNED] Borrower dashboard summary"
-      x-status: planned
+      summary: Borrower dashboard (BORROWER)
+      description: |
+        Computed from stored loan applications on every request.
+        `pendingApplications` counts SUBMITTED, ASSESSED and PENDING_LENDER_DECISION.
+        `activeLoans` counts ACTIVE and PARTIALLY_REPAID.
+        `recentApplications` holds the 10 most recent applications.
       responses:
-        '200': { $ref: '#/components/responses/GenericObject' }
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/BorrowerDashboard' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+
+  /loan-products:
+    get:
+      tags: [Loan Products]
+      operationId: listLoanProducts
+      summary: List loan products
+      description: |
+        Any authenticated user. Non-admin callers always receive `ACTIVE` products only (the `status`
+        filter is honoured for ADMIN only). Sorted by `productId`.
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Limit' }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/ProductStatus' }
+      responses:
+        '200':
+          description: Paginated products.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoanProductPage' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Loan Products]
+      operationId: createLoanProduct
+      summary: Create a loan product (ADMIN)
+      description: Synthetic demonstration products only. `productId` must be unique (case-insensitive, stored upper-case).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateLoanProductRequest' }
+            example:
+              productId: EDU-LOAN
+              name: Education Loan
+              description: Demo product for tuition and course fees.
+              minimumAmount: 10000
+              maximumAmount: 500000
+              minimumTenureMonths: 6
+              maximumTenureMonths: 60
+              interestRate: 8.5
+      responses:
+        '201':
+          description: Product created.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/LoanProduct' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /loan-products/{productId}:
+    parameters:
+      - name: productId
+        in: path
+        required: true
+        schema: { type: string, minLength: 3, maxLength: 32, examples: [EDU-LOAN] }
+    get:
+      tags: [Loan Products]
+      operationId: getLoanProduct
+      summary: Get a loan product
+      description: Non-admin callers receive `404` for inactive products.
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/LoanProduct' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Loan Products]
+      operationId: updateLoanProduct
+      summary: Update a loan product (ADMIN)
+      description: |
+        Partial update; at least one field. `productId` cannot be changed.
+        The merged result must still satisfy min <= max for amounts and tenures.
+        Existing loan applications are not affected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateLoanProductRequest' }
+            example: { interestRate: 9.25, status: INACTIVE }
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/LoanProduct' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   /loans:
     post:
       tags: [Loans]
       operationId: createLoan
-      summary: "[PLANNED] Create a loan application"
-      x-status: planned
+      summary: Submit a loan application (BORROWER)
+      description: |
+        The borrower is the authenticated user. Financial inputs are copied from the caller's borrower
+        profile at submission time (create it first with `PUT /borrower/profile`).
+        The application starts as `SUBMITTED`. Clients cannot set status, borrower, risk or decision fields.
+        Product rules are checked: product must exist and be `ACTIVE`; amount and tenure must be within the product limits.
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/CreateLoanRequest' }
+            example: { productId: SMALL-BIZ, requestedAmount: 100000, purpose: Buy a sewing machine, tenureMonths: 12 }
       responses:
         '201':
-          description: Loan created.
+          description: Application submitted.
           content:
             application/json:
               schema:
@@ -322,23 +517,51 @@ paths:
                       data: { $ref: '#/components/schemas/Loan' }
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
     get:
       tags: [Loans]
       operationId: listLoans
-      summary: "[PLANNED] List loans visible to the caller"
-      x-status: planned
+      summary: List loan applications visible to the caller
+      description: |
+        Scope by role:
+        - BORROWER: own applications.
+        - LENDER: applications assigned to them, plus unassigned applications in SUBMITTED, ASSESSED or PENDING_LENDER_DECISION.
+        - ADMIN and AUDITOR: all applications (read-only).
+
+        Unknown query parameters are rejected with `400`.
       parameters:
         - { $ref: '#/components/parameters/Page' }
         - { $ref: '#/components/parameters/Limit' }
         - name: status
           in: query
           schema: { $ref: '#/components/schemas/LoanStatus' }
+        - name: productId
+          in: query
+          description: Loan product identifier, e.g. `SMALL-BIZ`.
+          schema: { type: string }
+        - name: from
+          in: query
+          description: Applications submitted at or after this ISO 8601 UTC time.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: Applications submitted at or before this ISO 8601 UTC time.
+          schema: { type: string, format: date-time }
+        - name: sortBy
+          in: query
+          schema: { type: string, enum: [applicationDate, requestedAmount, status, loanNumber], default: applicationDate }
+        - name: order
+          in: query
+          schema: { type: string, enum: [asc, desc], default: desc }
       responses:
         '200':
-          description: Paginated loans.
+          description: Paginated applications.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LoanPage' }
+        '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /loans/{loanId}:
     parameters:
@@ -346,11 +569,14 @@ paths:
     get:
       tags: [Loans]
       operationId: getLoan
-      summary: "[PLANNED] Get a loan"
-      x-status: planned
+      summary: Get a loan application
+      description: |
+        Visible to the owning BORROWER, permitted LENDERs (same rule as the list), ADMIN and AUDITOR.
+        Returns `404` (not `403`) when the caller may not see the loan, so its existence is not revealed.
+        A malformed `loanId` returns `400`.
       responses:
         '200':
-          description: Loan.
+          description: Loan application.
           content:
             application/json:
               schema:
@@ -359,6 +585,7 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: '#/components/schemas/Loan' }
+        '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
   /loans/{loanId}/assess:
@@ -439,27 +666,57 @@ paths:
     get:
       tags: [Lender]
       operationId: getLenderDashboard
-      summary: "[PLANNED] Lender dashboard summary"
-      x-status: planned
+      summary: Lender dashboard (LENDER)
+      description: |
+        Computed over the applications this lender may see (see `GET /loans`).
+        `pendingApplications` counts SUBMITTED, ASSESSED and PENDING_LENDER_DECISION.
       responses:
-        '200': { $ref: '#/components/responses/GenericObject' }
+        '200':
+          description: OK.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/LenderDashboard' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
   /lender/applications:
     get:
       tags: [Lender]
       operationId: listLenderApplications
-      summary: "[PLANNED] List loan applications awaiting review"
-      x-status: planned
+      summary: Applications available for lender review (LENDER)
+      description: Same scope, filters, sorting and pagination as `GET /loans` for a lender.
       parameters:
         - { $ref: '#/components/parameters/Page' }
         - { $ref: '#/components/parameters/Limit' }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/LoanStatus' }
+        - name: productId
+          in: query
+          schema: { type: string }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: sortBy
+          in: query
+          schema: { type: string, enum: [applicationDate, requestedAmount, status, loanNumber], default: applicationDate }
+        - name: order
+          in: query
+          schema: { type: string, enum: [asc, desc], default: desc }
       responses:
         '200':
           description: Paginated applications.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LoanPage' }
+        '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
@@ -769,6 +1026,21 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
+    UnprocessableEntity:
+      description: The request is well-formed but violates a business rule.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          examples:
+            productLimits:
+              summary: Amount outside product limits
+              value:
+                success: false
+                error:
+                  code: PRODUCT_RULES_VIOLATED
+                  message: Application does not satisfy the product limits
+                  details: [{ field: requestedAmount, message: must be between 10000 and 200000, min: 10000, max: 200000 }]
+                requestId: 3f0c1b9e-8a0e-4a53-9a67-2f5b0b9a1c11
     TooManyRequests:
       description: Rate limit exceeded.
       headers:
@@ -995,29 +1267,49 @@ components:
 
     LoanStatus:
       type: string
-      enum: [draft, submitted, under_review, approved, rejected, active, repaid, defaulted]
+      enum: [DRAFT, SUBMITTED, ASSESSED, PENDING_LENDER_DECISION, APPROVED, REJECTED, ACTIVE, PARTIALLY_REPAID, FULLY_REPAID, ON_HOLD]
+      description: |
+        Changed only by backend services through a state machine; no client endpoint sets it.
+        Allowed transitions: DRAFT>SUBMITTED, SUBMITTED>ASSESSED, ASSESSED>PENDING_LENDER_DECISION,
+        PENDING_LENDER_DECISION>APPROVED|REJECTED, APPROVED>ACTIVE, ACTIVE>PARTIALLY_REPAID|FULLY_REPAID|ON_HOLD,
+        PARTIALLY_REPAID>PARTIALLY_REPAID|FULLY_REPAID|ON_HOLD, ON_HOLD>ACTIVE|PARTIALLY_REPAID.
+        REJECTED and FULLY_REPAID are terminal. New applications start as SUBMITTED.
     CreateLoanRequest:
       type: object
-      required: [amount, currency, tenureMonths, purpose]
+      additionalProperties: false
+      required: [productId, requestedAmount, purpose, tenureMonths]
       properties:
-        amount: { type: number, exclusiveMinimum: 0 }
-        currency: { type: string, minLength: 3, maxLength: 3, examples: [INR] }
-        tenureMonths: { type: integer, minimum: 1, maximum: 120 }
-        purpose: { type: string, maxLength: 500 }
+        productId: { type: string, description: Loan product identifier., examples: [SMALL-BIZ] }
+        requestedAmount: { type: integer, minimum: 1, maximum: 100000000, description: Whole INR. Must be within the product limits. }
+        purpose: { type: string, minLength: 3, maxLength: 500 }
+        tenureMonths: { type: integer, minimum: 1, maximum: 120, description: Must be within the product limits. }
     Loan:
       type: object
-      required: [id, borrowerId, amount, currency, tenureMonths, status]
+      required: [id, loanNumber, borrowerId, requestedAmount, purpose, tenureMonths, applicationDate, status, monthlyIncome, existingMonthlyObligations, repaymentHistoryScore, incomeStability, cashFlowVariability, version]
       properties:
         id: { $ref: '#/components/schemas/ObjectId' }
+        loanNumber: { type: string, pattern: '^UF-\d{8}-[0-9A-HJKMNP-TV-Z]{8}$', examples: [UF-20250309-K7M2Q9XB] }
         borrowerId: { $ref: '#/components/schemas/ObjectId' }
-        amount: { type: number }
-        currency: { type: string }
-        tenureMonths: { type: integer }
+        product:
+          type: [object, 'null']
+          properties:
+            id: { $ref: '#/components/schemas/ObjectId' }
+            productId: { type: string }
+            name: { type: string }
+        requestedAmount: { type: integer, description: Whole INR. }
         purpose: { type: string }
+        tenureMonths: { type: integer }
+        applicationDate: { type: string, format: date-time }
         status: { $ref: '#/components/schemas/LoanStatus' }
-        tranches:
-          type: array
-          items: { $ref: '#/components/schemas/Tranche' }
+        monthlyIncome: { type: integer, description: Snapshot of the borrower profile at submission. }
+        existingMonthlyObligations: { type: integer }
+        repaymentHistoryScore: { type: number, minimum: 0, maximum: 100 }
+        incomeStability: { type: number, minimum: 0, maximum: 100 }
+        cashFlowVariability: { type: number, minimum: 0, maximum: 100 }
+        riskAssessmentId: { oneOf: [{ $ref: '#/components/schemas/ObjectId' }, { type: 'null' }] }
+        assignedLenderId: { oneOf: [{ $ref: '#/components/schemas/ObjectId' }, { type: 'null' }] }
+        decisionId: { oneOf: [{ $ref: '#/components/schemas/ObjectId' }, { type: 'null' }] }
+        version: { type: integer, minimum: 0, description: 'Document version (`__v`) used for optimistic concurrency.' }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     LoanPage:
@@ -1029,6 +1321,117 @@ components:
           type: array
           items: { $ref: '#/components/schemas/Loan' }
         meta: { $ref: '#/components/schemas/PageMeta' }
+        message: { type: string }
+        requestId: { type: string }
+
+    EmploymentType:
+      type: string
+      enum: [SALARIED, SELF_EMPLOYED, SMALL_BUSINESS, MICRO_ENTERPRISE, STUDENT, OTHER]
+    BorrowerProfileInput:
+      type: object
+      additionalProperties: false
+      required: [monthlyIncome, existingMonthlyObligations, repaymentHistoryScore, incomeStability, cashFlowVariability, employmentOrBusinessType]
+      properties:
+        monthlyIncome: { type: integer, minimum: 1, maximum: 100000000, description: Whole INR per month. }
+        existingMonthlyObligations: { type: integer, minimum: 0, maximum: 100000000, description: Whole INR per month. }
+        repaymentHistoryScore: { type: number, minimum: 0, maximum: 100 }
+        incomeStability: { type: number, minimum: 0, maximum: 100 }
+        cashFlowVariability: { type: number, minimum: 0, maximum: 100 }
+        employmentOrBusinessType: { $ref: '#/components/schemas/EmploymentType' }
+    BorrowerProfile:
+      allOf:
+        - { $ref: '#/components/schemas/BorrowerProfileInput' }
+        - type: object
+          required: [id, userId, createdAt, updatedAt]
+          properties:
+            id: { $ref: '#/components/schemas/ObjectId' }
+            userId: { $ref: '#/components/schemas/ObjectId' }
+            createdAt: { type: string, format: date-time }
+            updatedAt: { type: string, format: date-time }
+    BorrowerDashboard:
+      type: object
+      required: [profileComplete, totalApplications, pendingApplications, approvedApplications, rejectedApplications, activeLoans, totalRequestedAmount, applicationsByStatus, recentApplications]
+      properties:
+        profileComplete: { type: boolean }
+        totalApplications: { type: integer }
+        pendingApplications: { type: integer }
+        approvedApplications: { type: integer }
+        rejectedApplications: { type: integer }
+        activeLoans: { type: integer }
+        totalRequestedAmount: { type: integer, description: Whole INR. }
+        applicationsByStatus:
+          type: object
+          additionalProperties: { type: integer }
+        recentApplications:
+          type: array
+          items: { $ref: '#/components/schemas/Loan' }
+    LenderDashboard:
+      type: object
+      required: [pendingApplications, totalApplications, applicationsByStatus, recentSubmissions, requestedAmount]
+      properties:
+        pendingApplications: { type: integer }
+        totalApplications: { type: integer }
+        applicationsByStatus:
+          type: object
+          additionalProperties: { type: integer }
+        recentSubmissions:
+          type: array
+          items: { $ref: '#/components/schemas/Loan' }
+        requestedAmount:
+          type: object
+          required: [total, pending, averagePerApplication]
+          properties:
+            total: { type: integer }
+            pending: { type: integer }
+            averagePerApplication: { type: integer }
+
+    ProductStatus:
+      type: string
+      enum: [ACTIVE, INACTIVE]
+    LoanProductFields:
+      type: object
+      properties:
+        name: { type: string, minLength: 3, maxLength: 100 }
+        description: { type: string, maxLength: 500 }
+        minimumAmount: { type: integer, minimum: 1, description: Whole INR. }
+        maximumAmount: { type: integer, minimum: 1, description: Whole INR. }
+        minimumTenureMonths: { type: integer, minimum: 1, maximum: 120 }
+        maximumTenureMonths: { type: integer, minimum: 1, maximum: 120 }
+        interestRate: { type: number, minimum: 0, maximum: 36, description: Annual percentage with at most 2 decimals. Demo value only. }
+        status: { $ref: '#/components/schemas/ProductStatus' }
+    CreateLoanProductRequest:
+      allOf:
+        - { $ref: '#/components/schemas/LoanProductFields' }
+        - type: object
+          required: [productId, name, minimumAmount, maximumAmount, minimumTenureMonths, maximumTenureMonths, interestRate]
+          properties:
+            productId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{2,31}$', examples: [EDU-LOAN] }
+      unevaluatedProperties: false
+    UpdateLoanProductRequest:
+      allOf:
+        - { $ref: '#/components/schemas/LoanProductFields' }
+      minProperties: 1
+      unevaluatedProperties: false
+    LoanProduct:
+      allOf:
+        - { $ref: '#/components/schemas/LoanProductFields' }
+        - type: object
+          required: [id, productId, name, description, minimumAmount, maximumAmount, minimumTenureMonths, maximumTenureMonths, interestRate, status]
+          properties:
+            id: { $ref: '#/components/schemas/ObjectId' }
+            productId: { type: string }
+            createdAt: { type: string, format: date-time }
+            updatedAt: { type: string, format: date-time }
+    LoanProductPage:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/LoanProduct' }
+        meta: { $ref: '#/components/schemas/PageMeta' }
+        message: { type: string }
         requestId: { type: string }
     RiskAssessment:
       type: object
