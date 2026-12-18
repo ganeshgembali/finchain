@@ -1,0 +1,999 @@
+openapi: 3.1.0
+info:
+  title: UDYAMFLOW API
+  version: 0.1.0
+  summary: AI-powered, blockchain-based smart lending and financial trust platform.
+  description: |
+    REST API for UDYAMFLOW.
+
+    **Implementation status (Milestone 1):** only the `Health` endpoints are operational.
+    Every other operation is marked `x-status: planned` and prefixed with **[PLANNED]**.
+    Planned operations are the agreed contract for the frontend but currently respond with
+    `404 NOT_FOUND`. Planned contracts may change before implementation.
+
+    All responses use a common envelope:
+    `{ "success": true, "data": ..., "requestId": "..." }` or
+    `{ "success": false, "error": { "code", "message", "details?" }, "requestId": "..." }`.
+  license:
+    name: UNLICENSED
+servers:
+  - url: http://localhost:5000/api/v1
+    description: Local development
+tags:
+  - name: Health
+    description: Operational endpoints.
+  - name: Authentication
+    description: "[PLANNED] Registration, login and token lifecycle."
+  - name: Identity
+    description: "[PLANNED] Identity credentials and verification."
+  - name: Borrower
+    description: "[PLANNED] Borrower views."
+  - name: Loans
+    description: "[PLANNED] Loan applications, AI risk assessment and decisions."
+  - name: Lender
+    description: "[PLANNED] Lender views."
+  - name: Progressive Lending
+    description: "[PLANNED] Repayments and tranche disbursement."
+  - name: Documents
+    description: "[PLANNED] Loan supporting documents (IPFS-backed)."
+  - name: Blockchain & Audit
+    description: "[PLANNED] On-chain records and audit trail verification."
+  - name: Auditor
+    description: "[PLANNED] Auditor views."
+  - name: Passport
+    description: "[PLANNED] Portable financial trust passport."
+
+security:
+  - bearerAuth: []
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Liveness check
+      description: Returns 200 while the process is running. Does not check dependencies.
+      security: []
+      responses:
+        '200':
+          description: Service is alive.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+              example:
+                success: true
+                data: { status: ok, uptimeSeconds: 42, timestamp: '2025-01-01T00:00:00.000Z' }
+                requestId: 3f0c1b9e-8a0e-4a53-9a67-2f5b0b9a1c11
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /health/ready:
+    get:
+      tags: [Health]
+      operationId: getReadiness
+      summary: Readiness check
+      description: Checks database connectivity and that the application is not shutting down.
+      security: []
+      responses:
+        '200':
+          description: Service is ready to receive traffic.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReadinessResponse' }
+        '503':
+          description: Service is not ready.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReadinessFailure' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /auth/register:
+    post:
+      tags: [Authentication]
+      operationId: register
+      summary: "[PLANNED] Register a user"
+      x-status: planned
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201': { $ref: '#/components/responses/AuthTokens' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /auth/login:
+    post:
+      tags: [Authentication]
+      operationId: login
+      summary: "[PLANNED] Log in"
+      x-status: planned
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/AuthTokens' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/refresh:
+    post:
+      tags: [Authentication]
+      operationId: refreshToken
+      summary: "[PLANNED] Exchange a refresh token for new tokens"
+      x-status: planned
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefreshRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/AuthTokens' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/logout:
+    post:
+      tags: [Authentication]
+      operationId: logout
+      summary: "[PLANNED] Log out and revoke the refresh token"
+      x-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefreshRequest' }
+      responses:
+        '204': { description: Logged out. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/me:
+    get:
+      tags: [Authentication]
+      operationId: getCurrentUser
+      summary: "[PLANNED] Get the authenticated user"
+      x-status: planned
+      responses:
+        '200':
+          description: Current user.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /identity/credential:
+    get:
+      tags: [Identity]
+      operationId: getIdentityCredential
+      summary: "[PLANNED] Get the caller's identity credential"
+      x-status: planned
+      responses:
+        '200':
+          description: Identity credential.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/IdentityCredential' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /identity/verify:
+    post:
+      tags: [Identity]
+      operationId: verifyIdentity
+      summary: "[PLANNED] Submit identity details for verification"
+      x-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IdentityVerifyRequest' }
+      responses:
+        '200':
+          description: Verification result.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/IdentityCredential' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /borrower/dashboard:
+    get:
+      tags: [Borrower]
+      operationId: getBorrowerDashboard
+      summary: "[PLANNED] Borrower dashboard summary"
+      x-status: planned
+      responses:
+        '200': { $ref: '#/components/responses/GenericObject' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /loans:
+    post:
+      tags: [Loans]
+      operationId: createLoan
+      summary: "[PLANNED] Create a loan application"
+      x-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateLoanRequest' }
+      responses:
+        '201':
+          description: Loan created.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Loan' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    get:
+      tags: [Loans]
+      operationId: listLoans
+      summary: "[PLANNED] List loans visible to the caller"
+      x-status: planned
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Limit' }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/LoanStatus' }
+      responses:
+        '200':
+          description: Paginated loans.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoanPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /loans/{loanId}:
+    parameters:
+      - { $ref: '#/components/parameters/LoanId' }
+    get:
+      tags: [Loans]
+      operationId: getLoan
+      summary: "[PLANNED] Get a loan"
+      x-status: planned
+      responses:
+        '200':
+          description: Loan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Loan' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /loans/{loanId}/assess:
+    parameters:
+      - { $ref: '#/components/parameters/LoanId' }
+    post:
+      tags: [Loans]
+      operationId: assessLoan
+      summary: "[PLANNED] Run AI risk assessment"
+      x-status: planned
+      description: Calls the ML service and stores the resulting risk assessment.
+      responses:
+        '200':
+          description: Risk assessment.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/RiskAssessment' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /loans/{loanId}/risk:
+    parameters:
+      - { $ref: '#/components/parameters/LoanId' }
+    get:
+      tags: [Loans]
+      operationId: getLoanRisk
+      summary: "[PLANNED] Get the latest risk assessment"
+      x-status: planned
+      responses:
+        '200':
+          description: Risk assessment.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/RiskAssessment' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /loans/{loanId}/decision:
+    parameters:
+      - { $ref: '#/components/parameters/LoanId' }
+    post:
+      tags: [Loans]
+      operationId: decideLoan
+      summary: "[PLANNED] Approve or reject a loan (lender)"
+      x-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoanDecisionRequest' }
+      responses:
+        '200':
+          description: Updated loan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Loan' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /lender/dashboard:
+    get:
+      tags: [Lender]
+      operationId: getLenderDashboard
+      summary: "[PLANNED] Lender dashboard summary"
+      x-status: planned
+      responses:
+        '200': { $ref: '#/components/responses/GenericObject' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /lender/applications:
+    get:
+      tags: [Lender]
+      operationId: listLenderApplications
+      summary: "[PLANNED] List loan applications awaiting review"
+      x-status: planned
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Limit' }
+      responses:
+        '200':
+          description: Paginated applications.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoanPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /loans/{loanId}/repayments:
+    parameters:
+      - { $ref: '#/components/parameters/LoanId' }
+    post:
+      tags: [Progressive Lending]
+      operationId: createRepayment
+      summary: "[PLANNED] Record a repayment"
+      x-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RepaymentRequest' }
+      responses:
+        '201':
+          description: Repayment recorded.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Repayment' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /loans/{loanId}/tranches/{trancheId}/disburse:
+    parameters:
+      - { $ref: '#/components/parameters/LoanId' }
+      - name: trancheId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ObjectId' }
+    post:
+      tags: [Progressive Lending]
+      operationId: disburseTranche
+      summary: "[PLANNED] Disburse a loan tranche"
+      x-status: planned
+      responses:
+        '200':
+          description: Tranche disbursed.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Tranche' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /loans/{loanId}/documents:
+    parameters:
+      - { $ref: '#/components/parameters/LoanId' }
+    post:
+      tags: [Documents]
+      operationId: uploadLoanDocument
+      summary: "[PLANNED] Upload a loan document"
+      x-status: planned
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, type]
+              properties:
+                file: { type: string, contentEncoding: base64, contentMediaType: application/octet-stream }
+                type: { type: string, examples: [BANK_STATEMENT] }
+      responses:
+        '201':
+          description: Document stored.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/LoanDocument' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    get:
+      tags: [Documents]
+      operationId: listLoanDocuments
+      summary: "[PLANNED] List loan documents"
+      x-status: planned
+      responses:
+        '200':
+          description: Documents.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/LoanDocument' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /loans/{loanId}/blockchain:
+    parameters:
+      - { $ref: '#/components/parameters/LoanId' }
+    get:
+      tags: [Blockchain & Audit]
+      operationId: getLoanBlockchainRecord
+      summary: "[PLANNED] Get on-chain records for a loan"
+      x-status: planned
+      responses:
+        '200':
+          description: On-chain record.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/BlockchainRecord' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /audit/{loanId}/events:
+    parameters:
+      - { $ref: '#/components/parameters/LoanId' }
+    get:
+      tags: [Blockchain & Audit]
+      operationId: listAuditEvents
+      summary: "[PLANNED] List audit events for a loan"
+      x-status: planned
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Limit' }
+      responses:
+        '200':
+          description: Paginated audit events.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuditEventPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /audit/{loanId}/verify:
+    parameters:
+      - { $ref: '#/components/parameters/LoanId' }
+    get:
+      tags: [Blockchain & Audit]
+      operationId: verifyAuditTrail
+      summary: "[PLANNED] Verify audit trail integrity against the blockchain"
+      x-status: planned
+      responses:
+        '200':
+          description: Verification result.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AuditVerification' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /auditor/dashboard:
+    get:
+      tags: [Auditor]
+      operationId: getAuditorDashboard
+      summary: "[PLANNED] Auditor dashboard summary"
+      x-status: planned
+      responses:
+        '200': { $ref: '#/components/responses/GenericObject' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /passport/me:
+    get:
+      tags: [Passport]
+      operationId: getMyPassport
+      summary: "[PLANNED] Get the caller's financial trust passport"
+      x-status: planned
+      responses:
+        '200':
+          description: Passport.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Passport' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /passport/{publicToken}/verify:
+    get:
+      tags: [Passport]
+      operationId: verifyPassport
+      summary: "[PLANNED] Publicly verify a passport by its token"
+      x-status: planned
+      security: []
+      parameters:
+        - name: publicToken
+          in: path
+          required: true
+          schema: { type: string, minLength: 16, maxLength: 256 }
+      responses:
+        '200':
+          description: Verification result.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [valid]
+                        properties:
+                          valid: { type: boolean }
+                          trustScore: { type: integer, minimum: 0, maximum: 1000 }
+                          issuedAt: { type: string, format: date-time }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Short-lived access token issued by `/auth/login`.
+
+  parameters:
+    LoanId:
+      name: loanId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/ObjectId' }
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+
+  responses:
+    AuthTokens:
+      description: Authentication tokens.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: '#/components/schemas/SuccessEnvelope' }
+              - type: object
+                properties:
+                  data: { $ref: '#/components/schemas/AuthTokens' }
+    GenericObject:
+      description: Dashboard payload (shape to be defined at implementation).
+      content:
+        application/json:
+          schema:
+            allOf:
+              - { $ref: '#/components/schemas/SuccessEnvelope' }
+              - type: object
+                properties:
+                  data: { type: object, additionalProperties: true }
+    ValidationError:
+      description: Request validation failed.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            success: false
+            error:
+              code: VALIDATION_ERROR
+              message: Request validation failed
+              details: [{ location: body, path: email, message: Invalid email address }]
+            requestId: 3f0c1b9e-8a0e-4a53-9a67-2f5b0b9a1c11
+    Unauthorized:
+      description: Missing or invalid credentials.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Forbidden:
+      description: Authenticated but not allowed.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    NotFound:
+      description: Resource not found.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Conflict:
+      description: Request conflicts with current state.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    TooManyRequests:
+      description: Rate limit exceeded.
+      headers:
+        RateLimit:
+          description: Current rate limit state (IETF draft-7).
+          schema: { type: string }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  schemas:
+    ObjectId:
+      type: string
+      pattern: '^[a-fA-F0-9]{24}$'
+      examples: ['665f1c2e8b3a4d0012a1b2c3']
+    SuccessEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data: {}
+        requestId: { type: string }
+    ErrorResponse:
+      type: object
+      required: [success, error]
+      properties:
+        success: { type: boolean, const: false }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              examples: [VALIDATION_ERROR, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, RATE_LIMITED, INTERNAL_ERROR]
+            message: { type: string }
+            details: {}
+        requestId: { type: string }
+    PageMeta:
+      type: object
+      required: [page, limit, total, totalPages]
+      properties:
+        page: { type: integer, minimum: 1 }
+        limit: { type: integer, minimum: 1 }
+        total: { type: integer, minimum: 0 }
+        totalPages: { type: integer, minimum: 0 }
+
+    HealthResponse:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          required: [status, uptimeSeconds, timestamp]
+          properties:
+            status: { type: string, const: ok }
+            uptimeSeconds: { type: integer }
+            timestamp: { type: string, format: date-time }
+        requestId: { type: string }
+    ReadinessChecks:
+      type: object
+      required: [status, checks, timestamp]
+      properties:
+        status: { type: string, enum: [ready, not_ready] }
+        checks:
+          type: object
+          required: [database, application]
+          properties:
+            database: { type: string, enum: [up, down] }
+            application: { type: string, enum: [up, down] }
+        timestamp: { type: string, format: date-time }
+    ReadinessResponse:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data: { $ref: '#/components/schemas/ReadinessChecks' }
+        requestId: { type: string }
+    ReadinessFailure:
+      type: object
+      required: [success, error]
+      properties:
+        success: { type: boolean, const: false }
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code: { type: string, const: NOT_READY }
+            message: { type: string }
+            details: { $ref: '#/components/schemas/ReadinessChecks' }
+        requestId: { type: string }
+
+    Role:
+      type: string
+      enum: [borrower, lender, auditor, admin]
+    User:
+      type: object
+      required: [id, email, name, role]
+      properties:
+        id: { $ref: '#/components/schemas/ObjectId' }
+        email: { type: string, format: email }
+        name: { type: string }
+        role: { $ref: '#/components/schemas/Role' }
+        createdAt: { type: string, format: date-time }
+    RegisterRequest:
+      type: object
+      required: [email, password, name, role]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8, maxLength: 128, format: password }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        role:
+          type: string
+          enum: [borrower, lender, auditor]
+          description: Self-registration excludes `admin`.
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, format: password }
+    RefreshRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken: { type: string }
+    AuthTokens:
+      type: object
+      required: [accessToken, refreshToken, expiresIn, user]
+      properties:
+        accessToken: { type: string }
+        refreshToken: { type: string }
+        expiresIn: { type: integer, description: Access token lifetime in seconds. }
+        user: { $ref: '#/components/schemas/User' }
+
+    IdentityCredential:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [unverified, pending, verified, rejected] }
+        credentialHash: { type: string, description: Hash anchored on-chain. }
+        verifiedAt: { type: string, format: date-time }
+    IdentityVerifyRequest:
+      type: object
+      required: [documentType, documentNumber]
+      properties:
+        documentType: { type: string, examples: [AADHAAR, PAN] }
+        documentNumber: { type: string, minLength: 4, maxLength: 64 }
+
+    LoanStatus:
+      type: string
+      enum: [draft, submitted, under_review, approved, rejected, active, repaid, defaulted]
+    CreateLoanRequest:
+      type: object
+      required: [amount, currency, tenureMonths, purpose]
+      properties:
+        amount: { type: number, exclusiveMinimum: 0 }
+        currency: { type: string, minLength: 3, maxLength: 3, examples: [INR] }
+        tenureMonths: { type: integer, minimum: 1, maximum: 120 }
+        purpose: { type: string, maxLength: 500 }
+    Loan:
+      type: object
+      required: [id, borrowerId, amount, currency, tenureMonths, status]
+      properties:
+        id: { $ref: '#/components/schemas/ObjectId' }
+        borrowerId: { $ref: '#/components/schemas/ObjectId' }
+        amount: { type: number }
+        currency: { type: string }
+        tenureMonths: { type: integer }
+        purpose: { type: string }
+        status: { $ref: '#/components/schemas/LoanStatus' }
+        tranches:
+          type: array
+          items: { $ref: '#/components/schemas/Tranche' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    LoanPage:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Loan' }
+        meta: { $ref: '#/components/schemas/PageMeta' }
+        requestId: { type: string }
+    RiskAssessment:
+      type: object
+      required: [loanId, score, band, modelVersion, assessedAt]
+      properties:
+        loanId: { $ref: '#/components/schemas/ObjectId' }
+        score: { type: integer, minimum: 0, maximum: 1000 }
+        band: { type: string, enum: [low, medium, high] }
+        probabilityOfDefault: { type: number, minimum: 0, maximum: 1 }
+        factors:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              impact: { type: number }
+        modelVersion: { type: string }
+        assessedAt: { type: string, format: date-time }
+    LoanDecisionRequest:
+      type: object
+      required: [decision]
+      properties:
+        decision: { type: string, enum: [approve, reject] }
+        reason: { type: string, maxLength: 1000 }
+        tranches:
+          type: array
+          description: Tranche plan, used when approving.
+          items:
+            type: object
+            required: [amount]
+            properties:
+              amount: { type: number, exclusiveMinimum: 0 }
+              condition: { type: string }
+    Tranche:
+      type: object
+      properties:
+        id: { $ref: '#/components/schemas/ObjectId' }
+        sequence: { type: integer, minimum: 1 }
+        amount: { type: number }
+        status: { type: string, enum: [pending, disbursed] }
+        disbursedAt: { type: string, format: date-time }
+    RepaymentRequest:
+      type: object
+      required: [amount]
+      properties:
+        amount: { type: number, exclusiveMinimum: 0 }
+        reference: { type: string, maxLength: 128 }
+    Repayment:
+      type: object
+      properties:
+        id: { $ref: '#/components/schemas/ObjectId' }
+        loanId: { $ref: '#/components/schemas/ObjectId' }
+        amount: { type: number }
+        paidAt: { type: string, format: date-time }
+
+    LoanDocument:
+      type: object
+      properties:
+        id: { $ref: '#/components/schemas/ObjectId' }
+        loanId: { $ref: '#/components/schemas/ObjectId' }
+        type: { type: string }
+        filename: { type: string }
+        mimeType: { type: string }
+        sizeBytes: { type: integer }
+        ipfsCid: { type: string }
+        sha256: { type: string }
+        uploadedAt: { type: string, format: date-time }
+
+    BlockchainRecord:
+      type: object
+      properties:
+        loanId: { $ref: '#/components/schemas/ObjectId' }
+        contractAddress: { type: string }
+        transactions:
+          type: array
+          items:
+            type: object
+            properties:
+              txHash: { type: string }
+              blockNumber: { type: integer }
+              event: { type: string }
+              timestamp: { type: string, format: date-time }
+    AuditEvent:
+      type: object
+      properties:
+        id: { $ref: '#/components/schemas/ObjectId' }
+        loanId: { $ref: '#/components/schemas/ObjectId' }
+        action: { type: string }
+        actorId: { $ref: '#/components/schemas/ObjectId' }
+        hash: { type: string }
+        previousHash: { type: string }
+        createdAt: { type: string, format: date-time }
+    AuditEventPage:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/AuditEvent' }
+        meta: { $ref: '#/components/schemas/PageMeta' }
+        requestId: { type: string }
+    AuditVerification:
+      type: object
+      required: [loanId, valid]
+      properties:
+        loanId: { $ref: '#/components/schemas/ObjectId' }
+        valid: { type: boolean }
+        eventsChecked: { type: integer }
+        firstInvalidEventId: { $ref: '#/components/schemas/ObjectId' }
+
+    Passport:
+      type: object
+      properties:
+        userId: { $ref: '#/components/schemas/ObjectId' }
+        trustScore: { type: integer, minimum: 0, maximum: 1000 }
+        publicToken: { type: string }
+        issuedAt: { type: string, format: date-time }

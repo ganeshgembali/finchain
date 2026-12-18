@@ -1,0 +1,87 @@
+import { z } from 'zod';
+
+/** Empty strings in .env files (e.g. `IPFS_API_URL=`) are treated as unset. */
+const emptyToUndefined = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
+const optionalUrl = z.preprocess(emptyToUndefined, z.url().optional());
+
+const mongoUri = z
+  .string({ error: 'MONGODB_URI is required' })
+  .min(1, 'MONGODB_URI is required')
+  .refine((v) => /^mongodb(\+srv)?:\/\//.test(v), 'must start with mongodb:// or mongodb+srv://');
+
+const envSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    PORT: z.coerce.number().int().min(1).max(65535).default(5000),
+    API_PREFIX: z
+      .string()
+      .regex(/^\/[a-zA-Z0-9/_-]*[a-zA-Z0-9_-]$/, 'must start with "/" and not end with "/"')
+      .default('/api/v1'),
+    MONGODB_URI: mongoUri,
+    JWT_ACCESS_SECRET: z.string().min(32, 'must be at least 32 characters'),
+    JWT_REFRESH_SECRET: z.string().min(32, 'must be at least 32 characters'),
+    FRONTEND_ORIGIN: z.string().default('http://localhost:3000'),
+    ML_SERVICE_URL: z.preprocess(emptyToUndefined, z.url().default('http://localhost:8001')),
+    IPFS_API_URL: optionalUrl,
+    IPFS_GATEWAY_URL: optionalUrl,
+    BLOCKCHAIN_RPC_URL: optionalUrl,
+    CONTRACT_ADDRESS: z.preprocess(
+      emptyToUndefined,
+      z
+        .string()
+        .regex(/^0x[a-fA-F0-9]{40}$/, 'must be a 0x-prefixed 40-hex-character address')
+        .optional(),
+    ),
+    LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).optional(),
+    RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+    RATE_LIMIT_MAX: z.coerce.number().int().positive().default(100),
+    TRUST_PROXY: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((v) => v === 'true'),
+  })
+  .refine((e) => e.JWT_ACCESS_SECRET !== e.JWT_REFRESH_SECRET, {
+    path: ['JWT_REFRESH_SECRET'],
+    message: 'must differ from JWT_ACCESS_SECRET',
+  });
+
+export type Config = Omit<z.infer<typeof envSchema>, 'FRONTEND_ORIGIN' | 'LOG_LEVEL'> & {
+  CORS_ORIGINS: string[];
+  LOG_LEVEL: string;
+};
+
+export class ConfigError extends Error {
+  constructor(public readonly issues: string[]) {
+    super(`Invalid environment configuration:\n${issues.map((i) => `  - ${i}`).join('\n')}`);
+    this.name = 'ConfigError';
+  }
+}
+
+/**
+ * Validates environment variables. Error messages list variable names and
+ * reasons only, never the supplied values, so secrets cannot leak into logs.
+ */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const parsed = envSchema.safeParse(env);
+  if (!parsed.success) {
+    throw new ConfigError(
+      parsed.error.issues.map((i) => `${i.path.join('.') || 'env'}: ${i.message}`),
+    );
+  }
+  const { FRONTEND_ORIGIN, LOG_LEVEL, ...rest } = parsed.data;
+
+  const origins = FRONTEND_ORIGIN.split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  const originIssues = origins
+    .filter((o) => !URL.canParse(o) || o === '*')
+    .map((o) => `FRONTEND_ORIGIN: "${o}" is not a valid origin`);
+  if (origins.length === 0) originIssues.push('FRONTEND_ORIGIN: at least one origin is required');
+  if (originIssues.length) throw new ConfigError(originIssues);
+
+  return {
+    ...rest,
+    CORS_ORIGINS: origins.map((o) => new URL(o).origin),
+    LOG_LEVEL: LOG_LEVEL ?? (rest.NODE_ENV === 'test' ? 'silent' : 'info'),
+  };
+}

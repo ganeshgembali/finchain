@@ -1,0 +1,33 @@
+import type { Response } from 'express';
+
+export interface SuccessBody<T> {
+  success: true;
+  data: T;
+  requestId: string | undefined;
+}
+
+export interface ErrorBody {
+  success: false;
+  error: { code: string; message: string; details?: unknown };
+  requestId: string | undefined;
+}
+
+export function sendSuccess<T>(res: Response, data: T, status = 200): Response {
+  const body: SuccessBody<T> = { success: true, data, requestId: res.locals.requestId };
+  return res.status(status).json(body);
+}
+
+export function sendError(
+  res: Response,
+  status: number,
+  code: string,
+  message: string,
+  details?: unknown,
+): Response {
+  const body: ErrorBody = {
+    success: false,
+    error: { code, message, ...(details !== undefined ? { details } : {}) },
+    requestId: res.locals.requestId,
+  };
+  return res.status(status).json(body);
+}
