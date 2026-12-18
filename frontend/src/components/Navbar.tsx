@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useState } from "react";
@@ -5,6 +6,7 @@ import Link from "next/link";
 import { ArrowUpRight, Landmark, Menu, X } from "lucide-react";
 
 const navigation = [
+    {label: "About", href: "/about"},
   { label: "The challenge", href: "#why" },
   { label: "Our approach", href: "#platform" },
   { label: "Progressive lending", href: "#progressive" },
@@ -15,13 +17,14 @@ export default function Navbar() {
   const [menuOpen, setMenuOpen] = useState(false);
 
   const closeMenu = () => setMenuOpen(false);
+  
 
   return (
     <header className="sticky top-0 z-50 border-b border-[#E5DED2] bg-[#FCF9F4]/95 backdrop-blur-md">
       <div className="wrap flex h-[76px] items-center justify-between">
         {/* Brand */}
         <Link
-          href="#top"
+          href="/"
           className="flex items-center gap-3"
           aria-label="UdyamFlow home"
           onClick={closeMenu}

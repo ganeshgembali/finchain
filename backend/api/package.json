@@ -15,6 +15,7 @@
     "seed:demo": "tsx src/scripts/seed.ts",
     "keys:generate": "node -e \"console.log(require('crypto').randomBytes(32).toString('base64'))\"",
     "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
     "test:watch": "vitest"
   },
   "dependencies": {
