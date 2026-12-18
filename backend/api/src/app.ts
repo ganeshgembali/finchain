@@ -7,6 +7,7 @@ import type { Logger } from 'pino';
 import swaggerUi from 'swagger-ui-express';
 import type { Config } from './config/env.js';
 import { createContainer, type Repositories } from './container.js';
+import type { MlClient } from './integrations/ml/ml.types.js';
 import type { PasswordHasher } from './modules/auth/service/password.service.js';
 import { loadOpenApiDocument } from './config/openapi.js';
 import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.js';
@@ -23,6 +24,8 @@ export interface AppDeps {
   repositories: Repositories;
   /** Override the password hasher (tests only). */
   hasher?: PasswordHasher;
+  /** Override the ML client (tests only). */
+  mlClient?: MlClient;
 }
 
 export function createApp({
@@ -32,6 +35,7 @@ export function createApp({
   isShuttingDown,
   repositories,
   hasher,
+  mlClient,
 }: AppDeps): Express {
   const app = express();
   const prefix = config.API_PREFIX;
@@ -80,7 +84,13 @@ export function createApp({
   app.use(createRateLimiter(config));
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
-  const container = createContainer({ config, logger, repositories, ...(hasher ? { hasher } : {}) });
+  const container = createContainer({
+    config,
+    logger,
+    repositories,
+    ...(hasher ? { hasher } : {}),
+    ...(mlClient ? { mlClient } : {}),
+  });
 
   app.get(`${prefix}/openapi.json`, (_req, res) => void res.json(spec));
   app.get('/', (_req, res) =>

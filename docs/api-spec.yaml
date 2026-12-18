@@ -6,7 +6,9 @@ info:
   description: |
     REST API for UDYAMFLOW.
 
-    **Implementation status (Milestone 3):** `Health`, `Authentication`, `Identity`, `Borrower`, `Loan Products`, `Lender` and loan submission/listing/retrieval are implemented.
+    **Implementation status (Milestone 4):** risk assessment (`/loans/{loanId}/assess`, `/loans/{loanId}/risk`) is added to the Milestone 3 set below.
+
+    **Milestone 3:** `Health`, `Authentication`, `Identity`, `Borrower`, `Loan Products`, `Lender` and loan submission/listing/retrieval are implemented.
     Every other operation is marked `x-status: planned` and prefixed with **[PLANNED]**.
     Planned operations are the agreed contract for the frontend but currently respond with
     `404 NOT_FOUND`. Planned contracts may change before implementation.
@@ -31,9 +33,11 @@ tags:
   - name: Loan Products
     description: Demo loan products (admin-managed).
   - name: Loans
-    description: Loan applications. Submission, listing and retrieval are implemented. Risk assessment and decisions are [PLANNED].
+    description: 'Loan applications. Submission, listing and retrieval are implemented. Lender decisions are [PLANNED].'
   - name: Lender
     description: Lender dashboard and application queue.
+  - name: Risk Assessment
+    description: AI risk assessment with SHAP explanations (the model advises; lenders decide).
   - name: Progressive Lending
     description: "[PLANNED] Repayments and tranche disbursement."
   - name: Documents
@@ -592,14 +596,26 @@ paths:
     parameters:
       - { $ref: '#/components/parameters/LoanId' }
     post:
-      tags: [Loans]
+      tags: [Risk Assessment]
       operationId: assessLoan
-      summary: "[PLANNED] Run AI risk assessment"
-      x-status: planned
-      description: Calls the ML service and stores the resulting risk assessment.
+      summary: Run the AI risk assessment (LENDER, ADMIN)
+      description: |
+        The Express API sends the loan's stored inputs to the internal ML service (browsers never call it),
+        saves the prediction and its SHAP explanation, and moves the loan
+        `SUBMITTED -> ASSESSED -> PENDING_LENDER_DECISION`.
+
+        The model only estimates risk. It never approves or rejects a loan; a lender decides later.
+        Loans in any state other than `SUBMITTED` return `409 INVALID_STATE_TRANSITION`.
+        Lenders can only assess loans they may see (same visibility as `GET /loans`).
+
+        Error codes specific to this endpoint:
+        `ML_NOT_CONFIGURED` (503, `ML_SERVICE_TOKEN` unset), `ML_UNAVAILABLE` (503, timeout or unreachable),
+        `ML_INPUT_REJECTED` (422, stored values outside the ML service's accepted ranges),
+        `ML_AUTH_FAILED` / `ML_BAD_RESPONSE` / `ML_INVALID_RESPONSE` (502).
+        On any ML failure the loan stays `SUBMITTED` and nothing is stored.
       responses:
         '200':
-          description: Risk assessment.
+          description: Assessment stored.
           content:
             application/json:
               schema:
@@ -607,18 +623,25 @@ paths:
                   - { $ref: '#/components/schemas/SuccessEnvelope' }
                   - type: object
                     properties:
-                      data: { $ref: '#/components/schemas/RiskAssessment' }
+                      data: { $ref: '#/components/schemas/RiskAssessmentResult' }
+        '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /loans/{loanId}/risk:
     parameters:
       - { $ref: '#/components/parameters/LoanId' }
     get:
-      tags: [Loans]
+      tags: [Risk Assessment]
       operationId: getLoanRisk
-      summary: "[PLANNED] Get the latest risk assessment"
-      x-status: planned
+      summary: Get the latest risk assessment for a loan
+      description: |
+        Visible to the owning borrower, permitted lenders, admins and auditors (same rule as `GET /loans/{loanId}`).
+        Returns `404 RISK_NOT_FOUND` until the loan has been assessed.
       responses:
         '200':
           description: Risk assessment.
@@ -630,6 +653,7 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: '#/components/schemas/RiskAssessment' }
+        '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
   /loans/{loanId}/decision:
@@ -1041,6 +1065,16 @@ components:
                   message: Application does not satisfy the product limits
                   details: [{ field: requestedAmount, message: must be between 10000 and 200000, min: 10000, max: 200000 }]
                 requestId: 3f0c1b9e-8a0e-4a53-9a67-2f5b0b9a1c11
+    BadGateway:
+      description: The internal ML service rejected this server's credentials or returned an invalid or failed response.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    ServiceUnavailable:
+      description: The ML service is not configured, unreachable or timed out.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
     TooManyRequests:
       description: Rate limit exceeded.
       headers:
@@ -1435,21 +1469,63 @@ components:
         requestId: { type: string }
     RiskAssessment:
       type: object
-      required: [loanId, score, band, modelVersion, assessedAt]
+      required: [id, loanId, assessedBy, defaultProbability, riskCategory, thresholds, modelVersion, modelType, inputFeatures, derivedFeatures, explanation, inputWarnings, disclaimer, assessedAt]
+      description: |
+        Produced by a model trained on synthetic data. It is a statistical estimate, not a credit decision.
       properties:
+        id: { $ref: '#/components/schemas/ObjectId' }
         loanId: { $ref: '#/components/schemas/ObjectId' }
-        score: { type: integer, minimum: 0, maximum: 1000 }
-        band: { type: string, enum: [low, medium, high] }
-        probabilityOfDefault: { type: number, minimum: 0, maximum: 1 }
-        factors:
+        assessedBy: { $ref: '#/components/schemas/ObjectId' }
+        defaultProbability: { type: number, minimum: 0, maximum: 1 }
+        riskCategory: { type: string, enum: [LOW, MEDIUM, HIGH] }
+        thresholds:
+          type: object
+          description: 'LOW below `medium`, MEDIUM from `medium` up to `high`, HIGH from `high`.'
+          properties:
+            medium: { type: number }
+            high: { type: number }
+        modelVersion: { type: string, examples: ['random_forest-20261218-fd44db55'] }
+        modelType: { type: string, enum: [logistic_regression, random_forest] }
+        inputFeatures:
+          type: object
+          additionalProperties: { type: number }
+        derivedFeatures:
+          type: object
+          description: debtToIncomeRatio, loanToAnnualIncomeRatio, installmentToIncomeRatio, projectedObligationRatio.
+          additionalProperties: { type: number }
+        explanation:
+          type: object
+          required: [method, contributionUnit, baseValue, topFactors, summary]
+          properties:
+            method: { type: string, examples: [SHAP TreeExplainer] }
+            contributionUnit: { type: string, enum: [log-odds, probability] }
+            baseValue: { type: number, description: 'Expected model output; baseValue + sum of all contributions = this borrower''s model output.' }
+            topFactors:
+              type: array
+              description: Up to 5 features with the largest absolute SHAP value, for the default (risky) class.
+              items:
+                type: object
+                required: [feature, label, value, contribution, direction]
+                properties:
+                  feature: { type: string }
+                  label: { type: string }
+                  value: { type: number }
+                  contribution: { type: number }
+                  direction: { type: string, enum: [INCREASES_RISK, DECREASES_RISK] }
+            summary: { type: string, description: Plain-English text built from the factors above. }
+        inputWarnings:
           type: array
-          items:
-            type: object
-            properties:
-              name: { type: string }
-              impact: { type: number }
-        modelVersion: { type: string }
+          description: Present when an input lies outside the range seen in training, so the estimate is less reliable.
+          items: { type: string }
+        disclaimer: { type: string }
         assessedAt: { type: string, format: date-time }
+    RiskAssessmentResult:
+      allOf:
+        - { $ref: '#/components/schemas/RiskAssessment' }
+        - type: object
+          required: [loanStatus]
+          properties:
+            loanStatus: { $ref: '#/components/schemas/LoanStatus' }
     LoanDecisionRequest:
       type: object
       required: [decision]

@@ -11,6 +11,8 @@ import { createLoanProductController } from './loanProducts/controller/loanProdu
 import { createLoanProductRouter } from './loanProducts/routes/loanProduct.routes.js';
 import { createLoanController } from './loans/controller/loan.controller.js';
 import { createLoanRouter } from './loans/routes/loan.routes.js';
+import { createRiskController } from './risk/controller/risk.controller.js';
+import { createRiskRouter } from './risk/routes/risk.routes.js';
 import { createHealthRouter } from './health/routes/health.routes.js';
 import { createHealthService, type HealthDeps } from './health/service/health.service.js';
 import { createIdentityController } from './identity/controller/identity.controller.js';
@@ -44,6 +46,8 @@ export function createApiRouter(container: Container, health: HealthDeps): Route
     '/loan-products',
     createLoanProductRouter(createLoanProductController(container.loanProducts), authenticate),
   );
+  // Risk routes (/loans/:id/assess, /loans/:id/risk) come first; other /loans paths fall through.
+  router.use('/loans', createRiskRouter(createRiskController(container.risk), authenticate));
   router.use('/loans', createLoanRouter(createLoanController(container.loans), authenticate));
   // Further modules (borrowers, loans, ...) are mounted here.
   return router;

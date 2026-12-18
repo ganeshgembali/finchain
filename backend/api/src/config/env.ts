@@ -36,6 +36,8 @@ const envSchema = z
     REFRESH_TOKEN_TTL: duration('7d', 3600, 90 * 86_400),
     REFRESH_COOKIE_SAMESITE: z.enum(['lax', 'strict', 'none']).default('lax'),
     AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
+    ML_SERVICE_TOKEN: z.preprocess(emptyToUndefined, z.string().min(16, 'must be at least 16 characters').optional()),
+    ML_TIMEOUT_MS: z.coerce.number().int().min(200).max(30_000).default(5000),
     IDENTITY_SIGNING_KEY: z
       .string({ error: 'IDENTITY_SIGNING_KEY is required' })
       .refine(
