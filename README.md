@@ -2,7 +2,9 @@
 
 AI-powered, blockchain-based smart lending and financial trust platform.
 
-**Status: Milestone 1 (backend foundation).** Only the health endpoints are operational. All other endpoints are documented in the OpenAPI contract as *planned*.
+**Status: Milestone 2 (authentication and digital identity).** Implemented: health, authentication, role-based access and Ed25519-signed demo identity credentials. All other endpoints are documented in the OpenAPI contract as *planned* and return 404. ML, smart contracts, IPFS, audit chain and lending workflow are not built yet.
+
+This is a hackathon prototype using synthetic data only. It is not audited and must not be used for real lending.
 
 ## Repository layout
 
@@ -33,6 +35,8 @@ Every response uses one envelope:
 { "success": true,  "data": {}, "requestId": "..." }
 { "success": false, "error": { "code": "NOT_FOUND", "message": "...", "details": null }, "requestId": "..." }
 ```
+
+Optional local MongoDB: `docker compose up -d mongo` (root `docker-compose.yml`).
 
 Stack: Node.js 20+ (tested on 24), Express 5, TypeScript (strict), MongoDB/Mongoose, Zod, JWT, Helmet, CORS, express-rate-limit, Pino, Swagger UI, Vitest, Supertest.
 
@@ -75,6 +79,12 @@ Validated at startup. The process exits with a list of invalid variable names (n
 | `MONGODB_URI` | **yes** | | `mongodb://` or `mongodb+srv://` |
 | `JWT_ACCESS_SECRET` | **yes** | | At least 32 chars |
 | `JWT_REFRESH_SECRET` | **yes** | | At least 32 chars, different from the access secret |
+| `ACCESS_TOKEN_TTL` / `REFRESH_TOKEN_TTL` | no | `15m` / `7d` | Units `s`, `m`, `h`, `d` |
+| `REFRESH_COOKIE_SAMESITE` | no | `lax` | `none` forces the `Secure` flag |
+| `AUTH_RATE_LIMIT_MAX` | no | `20` | Per IP per 15 min on credential endpoints |
+| `IDENTITY_SIGNING_KEY` | **yes** | | Base64 32-byte Ed25519 seed. `npm run keys:generate` |
+| `IDENTITY_KEY_ID`, `IDENTITY_ISSUER`, `IDENTITY_CREDENTIAL_TTL` | no | `udyamflow-identity-key-v1`, demo issuer, `365d` | |
+| `SEED_DEMO_PASSWORD` | seed only | | Used by `npm run seed:demo` |
 | `FRONTEND_ORIGIN` | no | `http://localhost:3000` | Comma-separated CORS origins |
 | `ML_SERVICE_URL` | no | `http://localhost:8001` | |
 | `IPFS_API_URL`, `IPFS_GATEWAY_URL`, `BLOCKCHAIN_RPC_URL` | no | | URLs; empty means unset |
@@ -112,9 +122,45 @@ Or install MongoDB Community Edition and run `mongod`.
 
 Verify: `curl http://localhost:5000/api/v1/health/ready` should report `"database":"up"`.
 
+## Authentication (for frontend developers)
+
+- `POST /auth/login` or `/auth/register` returns `data.accessToken` (JWT, 15 min). Send `Authorization: Bearer <token>`. Keep it in memory, not `localStorage`.
+- The refresh token is an HttpOnly cookie (`udyamflow_refresh`, path `/api/v1/auth`). Call `/auth/refresh` and `/auth/logout` with `fetch(..., { credentials: 'include' })`. Each refresh rotates the cookie; reusing an old one revokes the session.
+- Roles: `BORROWER`, `LENDER`, `ADMIN`, `AUDITOR`. Public registration allows only `BORROWER` and `LENDER`. The server always takes the role from the database, never from the request or token.
+- Five consecutive failed logins lock an account for 15 minutes. Credential endpoints have their own rate limit.
+- Errors use the standard envelope. Example codes: `VALIDATION_ERROR`, `INVALID_CREDENTIALS`, `EMAIL_TAKEN`, `ACCOUNT_DISABLED`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`.
+
+```bash
+curl -i -X POST http://localhost:5000/api/v1/auth/register -H 'Content-Type: application/json' \
+  -d '{"email":"asha@example.test","password":"Str0ng-Test-Pass1","name":"Asha Demo","role":"BORROWER"}'
+curl http://localhost:5000/api/v1/identity/credential -H "Authorization: Bearer $TOKEN"
+```
+
+## Digital identity
+
+Each user receives a demo credential at registration (`GET /identity/credential`). Claims (type, version, id, issuer, subject, subjectRole, issuedAt, expiresAt, keyId) are serialized as canonical JSON (sorted keys, no whitespace) and signed with Ed25519. The private key is derived from `IDENTITY_SIGNING_KEY` and never leaves the server. `POST /identity/verify` (AUDITOR/ADMIN) checks signature, key, expiry, revocation, match with the issued record and the subject's current role/status, and returns the public key and payload SHA-256 as proof.
+
+The format is a UDYAMFLOW demo format, not a W3C Verifiable Credential. No Aadhaar, PAN or real personal data is collected.
+
+Key rotation: issue new credentials under a new `IDENTITY_KEY_ID` and seed; credentials carry their `keyId`, and retired public keys can be registered in the keyring so older credentials still verify.
+
+## Demo accounts
+
+```bash
+cd backend/api
+SEED_DEMO_PASSWORD='choose-a-password-1' npm run seed:demo
+```
+
+Creates `borrower@`, `lender@`, `admin@` and `auditor@demo.udyamflow.test` with the password you set (idempotent; refuses to run with `NODE_ENV=production`). Admin and auditor accounts exist only through this script.
+
 ## Testing
 
-`npm test` runs entirely offline. Tests inject a fake database ping, so no MongoDB is needed.
+`npm test` runs entirely offline (unit and API tests, 115 at Milestone 2).
+
+- API tests use in-memory repositories (`tests/support/memoryRepositories.ts`), so they exercise services, middleware and routes but **not** the Mongoose repositories or a real MongoDB.
+- `tests/models.test.ts` validates schemas and indexes without a database.
+- `tests/openapiSync.test.ts` fails if `docs/api-spec.yaml` lists an implemented operation that is not routed, or a planned one that already is.
+- Mongo-backed behaviour (unique indexes, TTL, atomic updates) has not yet been verified against a live MongoDB. Run the seed script and the curl examples above against your database to check it.
 
 ## Future integration
 

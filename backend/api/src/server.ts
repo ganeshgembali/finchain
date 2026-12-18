@@ -1,5 +1,6 @@
 import type { Server } from 'node:http';
 import { createApp } from './app.js';
+import { createMongoRepositories } from './container.js';
 import { ConfigError, loadConfig, type Config } from './config/env.js';
 import { connectDatabase, disconnectDatabase, pingDatabase } from './database/mongo.js';
 import { createLogger } from './utils/logger.js';
@@ -28,7 +29,13 @@ async function main(): Promise<void> {
 
   await connectDatabase(config.MONGODB_URI, logger);
 
-  const app = createApp({ config, logger, pingDatabase, isShuttingDown: () => shuttingDown });
+  const app = createApp({
+    config,
+    logger,
+    pingDatabase,
+    isShuttingDown: () => shuttingDown,
+    repositories: createMongoRepositories(),
+  });
   const server: Server = app.listen(config.PORT, () => {
     logger.info(
       { port: config.PORT, env: config.NODE_ENV },

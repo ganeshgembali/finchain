@@ -3,6 +3,7 @@ import type { Response } from 'express';
 export interface SuccessBody<T> {
   success: true;
   data: T;
+  message: string;
   requestId: string | undefined;
 }
 
@@ -12,8 +13,13 @@ export interface ErrorBody {
   requestId: string | undefined;
 }
 
-export function sendSuccess<T>(res: Response, data: T, status = 200): Response {
-  const body: SuccessBody<T> = { success: true, data, requestId: res.locals.requestId };
+export function sendSuccess<T>(
+  res: Response,
+  data: T,
+  status = 200,
+  message = 'Request completed successfully',
+): Response {
+  const body: SuccessBody<T> = { success: true, data, message, requestId: res.locals.requestId };
   return res.status(status).json(body);
 }
 

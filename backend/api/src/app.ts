@@ -1,3 +1,4 @@
+import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
@@ -5,6 +6,8 @@ import { pinoHttp } from 'pino-http';
 import type { Logger } from 'pino';
 import swaggerUi from 'swagger-ui-express';
 import type { Config } from './config/env.js';
+import { createContainer, type Repositories } from './container.js';
+import type { PasswordHasher } from './modules/auth/service/password.service.js';
 import { loadOpenApiDocument } from './config/openapi.js';
 import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { createRateLimiter } from './middleware/rateLimit.js';
@@ -17,9 +20,19 @@ export interface AppDeps {
   logger: Logger;
   pingDatabase: () => Promise<boolean>;
   isShuttingDown?: () => boolean;
+  repositories: Repositories;
+  /** Override the password hasher (tests only). */
+  hasher?: PasswordHasher;
 }
 
-export function createApp({ config, logger, pingDatabase, isShuttingDown }: AppDeps): Express {
+export function createApp({
+  config,
+  logger,
+  pingDatabase,
+  isShuttingDown,
+  repositories,
+  hasher,
+}: AppDeps): Express {
   const app = express();
   const prefix = config.API_PREFIX;
 
@@ -66,6 +79,8 @@ export function createApp({ config, logger, pingDatabase, isShuttingDown }: AppD
   );
   app.use(createRateLimiter(config));
   app.use(express.json({ limit: '1mb' }));
+  app.use(cookieParser());
+  const container = createContainer({ config, logger, repositories, ...(hasher ? { hasher } : {}) });
 
   app.get(`${prefix}/openapi.json`, (_req, res) => void res.json(spec));
   app.get('/', (_req, res) =>
@@ -74,7 +89,7 @@ export function createApp({ config, logger, pingDatabase, isShuttingDown }: AppD
 
   app.use(
     prefix,
-    createApiRouter({
+    createApiRouter(container, {
       pingDatabase,
       isShuttingDown: isShuttingDown ?? (() => false),
     }),

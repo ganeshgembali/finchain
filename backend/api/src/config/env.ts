@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseDurationSeconds } from '../shared/duration.js';
 
 /** Empty strings in .env files (e.g. `IPFS_API_URL=`) are treated as unset. */
 const emptyToUndefined = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
@@ -8,6 +9,17 @@ const mongoUri = z
   .string({ error: 'MONGODB_URI is required' })
   .min(1, 'MONGODB_URI is required')
   .refine((v) => /^mongodb(\+srv)?:\/\//.test(v), 'must start with mongodb:// or mongodb+srv://');
+
+/** Duration such as "15m" or "7d"; the parsed config value is in seconds. */
+const duration = (def: string, minSeconds: number, maxSeconds: number) =>
+  z
+    .string()
+    .default(def)
+    .refine((v) => {
+      const s = parseDurationSeconds(v);
+      return s >= minSeconds && s <= maxSeconds;
+    }, 'must be a duration like 15m, 12h or 7d within the allowed range')
+    .transform(parseDurationSeconds);
 
 const envSchema = z
   .object({
@@ -20,6 +32,22 @@ const envSchema = z
     MONGODB_URI: mongoUri,
     JWT_ACCESS_SECRET: z.string().min(32, 'must be at least 32 characters'),
     JWT_REFRESH_SECRET: z.string().min(32, 'must be at least 32 characters'),
+    ACCESS_TOKEN_TTL: duration('15m', 60, 86_400),
+    REFRESH_TOKEN_TTL: duration('7d', 3600, 90 * 86_400),
+    REFRESH_COOKIE_SAMESITE: z.enum(['lax', 'strict', 'none']).default('lax'),
+    AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
+    IDENTITY_SIGNING_KEY: z
+      .string({ error: 'IDENTITY_SIGNING_KEY is required' })
+      .refine(
+        (v) => /^[A-Za-z0-9+/]+={0,2}$/.test(v) && Buffer.from(v, 'base64').length === 32,
+        'must be a base64-encoded 32-byte Ed25519 seed',
+      ),
+    IDENTITY_KEY_ID: z
+      .string()
+      .regex(/^[a-zA-Z0-9._-]{3,64}$/)
+      .default('udyamflow-identity-key-v1'),
+    IDENTITY_ISSUER: z.string().min(3).max(120).default('UDYAMFLOW Demo Identity Issuer'),
+    IDENTITY_CREDENTIAL_TTL: duration('365d', 3600, 5 * 365 * 86_400),
     FRONTEND_ORIGIN: z.string().default('http://localhost:3000'),
     ML_SERVICE_URL: z.preprocess(emptyToUndefined, z.url().default('http://localhost:8001')),
     IPFS_API_URL: optionalUrl,
