@@ -1,0 +1,201 @@
+
+export const adminMetrics = [
+  {
+    title: "Total users",
+    value: "1,284",
+    description: "Across all registered roles",
+  },
+  {
+    title: "Registered borrowers",
+    value: "946",
+    description: "Borrower accounts",
+  },
+  {
+    title: "Total loan applications",
+    value: "428",
+    description: "Across all statuses",
+  },
+  {
+    title: "Active loans",
+    value: "186",
+    description: "Currently in progress",
+  },
+];
+
+export const platformTrend = [
+  { month: "Jul", users: 72, applications: 24 },
+  { month: "Aug", users: 95, applications: 31 },
+  { month: "Sep", users: 110, applications: 38 },
+  { month: "Oct", users: 125, applications: 42 },
+  { month: "Nov", users: 148, applications: 53 },
+  { month: "Dec", users: 176, applications: 68 },
+];
+
+export const roleDistribution = [
+  { role: "Borrowers", count: 946, percentage: 74 },
+  { role: "Lenders", count: 214, percentage: 17 },
+  { role: "Auditors", count: 123, percentage: 9 },
+  { role: "Admins", count: 1, percentage: 1 },
+];
+
+export const adminUsers = [
+  {
+    id: "USR-1001",
+    name: "Aarav Kumar",
+    email: "aarav@example.com",
+    role: "Borrower",
+    status: "Active",
+    joined: "18 Dec 2026",
+  },
+  {
+    id: "USR-1002",
+    name: "Meera Sharma",
+    email: "meera@example.com",
+    role: "Lender",
+    status: "Active",
+    joined: "17 Dec 2026",
+  },
+  {
+    id: "USR-1003",
+    name: "Rahul Verma",
+    email: "rahul@example.com",
+    role: "Borrower",
+    status: "Pending",
+    joined: "16 Dec 2026",
+  },
+  {
+    id: "USR-1004",
+    name: "Ananya Rao",
+    email: "ananya@example.com",
+    role: "Auditor",
+    status: "Active",
+    joined: "15 Dec 2026",
+  },
+  {
+    id: "USR-1005",
+    name: "Karan Patel",
+    email: "karan@example.com",
+    role: "Lender",
+    status: "Suspended",
+    joined: "14 Dec 2026",
+  },
+  {
+    id: "USR-1006",
+    name: "Diya Reddy",
+    email: "diya@example.com",
+    role: "Borrower",
+    status: "Active",
+    joined: "13 Dec 2026",
+  },
+];
+
+export const adminLoans = [
+  {
+    id: "UDF-2041",
+    borrower: "Aarav Kumar",
+    business: "Aarav Textiles",
+    lender: "Meera Sharma",
+    requested: 100000,
+    status: "Pending",
+    submitted: "18 Dec 2026",
+  },
+  {
+    id: "UDF-2040",
+    borrower: "Rahul Verma",
+    business: "RV Manufacturing",
+    lender: "Karan Patel",
+    requested: 200000,
+    status: "Approved",
+    submitted: "17 Dec 2026",
+  },
+  {
+    id: "UDF-2039",
+    borrower: "Diya Reddy",
+    business: "DR Foods",
+    lender: "Meera Sharma",
+    requested: 75000,
+    status: "Active",
+    submitted: "16 Dec 2026",
+  },
+  {
+    id: "UDF-2038",
+    borrower: "Ananya Rao",
+    business: "Ananya Handlooms",
+    lender: "Karan Patel",
+    requested: 125000,
+    status: "Under review",
+    submitted: "15 Dec 2026",
+  },
+  {
+    id: "UDF-2037",
+    borrower: "Kabir Singh",
+    business: "KS Retail",
+    lender: "Meera Sharma",
+    requested: 150000,
+    status: "Rejected",
+    submitted: "14 Dec 2026",
+  },
+];
+
+export const adminActivities = [
+  {
+    id: "ACT-501",
+    actor: "Meera Sharma",
+    role: "Lender",
+    action: "Reviewed a loan application",
+    target: "UDF-2041",
+    category: "Loan",
+    time: "18 Dec 2026 · 11:42 AM",
+    status: "Completed",
+  },
+  {
+    id: "ACT-502",
+    actor: "Aarav Kumar",
+    role: "Borrower",
+    action: "Submitted a loan application",
+    target: "UDF-2041",
+    category: "Loan",
+    time: "18 Dec 2026 · 10:25 AM",
+    status: "Completed",
+  },
+  {
+    id: "ACT-503",
+    actor: "Ananya Rao",
+    role: "Auditor",
+    action: "Accessed an audit record",
+    target: "UDF-2038",
+    category: "Audit",
+    time: "18 Dec 2026 · 09:40 AM",
+    status: "Completed",
+  },
+  {
+    id: "ACT-504",
+    actor: "System",
+    role: "Platform",
+    action: "New account registered",
+    target: "USR-1006",
+    category: "User",
+    time: "17 Dec 2026 · 04:15 PM",
+    status: "Completed",
+  },
+  {
+    id: "ACT-505",
+    actor: "Karan Patel",
+    role: "Lender",
+    action: "Loan application decision recorded",
+    target: "UDF-2037",
+    category: "Loan",
+    time: "17 Dec 2026 · 02:20 PM",
+    status: "Completed",
+  },
+  {
+    id: "ACT-506",
+    actor: "System",
+    role: "Platform",
+    action: "Authentication event recorded",
+    target: "USR-1005",
+    category: "Authentication",
+    time: "17 Dec 2026 · 11:05 AM",
+    status: "Completed",
+  },
+];
