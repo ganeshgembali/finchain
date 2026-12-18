@@ -12,6 +12,7 @@ import {
   type NewLoanApplication,
   type TransitionExtras,
 } from '../../src/modules/loans/types/loan.types.js';
+import type { NewRiskAssessment, RiskAssessment, RiskAssessmentRepository } from '../../src/modules/risk/types/risk.types.js';
 import type { Page, PageRequest } from '../../src/shared/pagination.js';
 import type { Repositories } from '../../src/container.js';
 import type {
@@ -251,6 +252,23 @@ export class MemoryLoanRepository implements LoanRepository {
   }
 }
 
+export class MemoryRiskAssessmentRepository implements RiskAssessmentRepository {
+  readonly rows = new Map<string, RiskAssessment>();
+  async create(data: NewRiskAssessment) {
+    const rec: RiskAssessment = { id: new Types.ObjectId().toHexString(), ...data };
+    this.rows.set(rec.id, rec);
+    return { ...rec };
+  }
+  async findLatestByLoanId(loanId: string) {
+    const list = [...this.rows.values()].filter((r) => r.loanId === loanId);
+    list.sort((a, b) => b.assessedAt.getTime() - a.assessedAt.getTime());
+    return list[0] ? { ...list[0] } : null;
+  }
+  async deleteById(id: string) {
+    this.rows.delete(id);
+  }
+}
+
 export function createMemoryRepositories() {
   const repos = {
     users: new MemoryUserRepository(),
@@ -259,6 +277,7 @@ export function createMemoryRepositories() {
     borrowerProfiles: new MemoryBorrowerProfileRepository(),
     loanProducts: new MemoryLoanProductRepository(),
     loans: new MemoryLoanRepository(),
+    riskAssessments: new MemoryRiskAssessmentRepository(),
   };
   return repos satisfies Repositories;
 }

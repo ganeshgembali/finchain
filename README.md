@@ -2,7 +2,7 @@
 
 AI-powered, blockchain-based smart lending and financial trust platform.
 
-**Status: Milestone 3 (borrower profiles, loan products, loan applications).** Implemented: health, authentication, role-based access, Ed25519-signed demo identity credentials, borrower profiles, loan products, loan submission/listing/retrieval, borrower and lender dashboards, and the loan state machine. All other endpoints are documented in the OpenAPI contract as *planned* and return 404. ML assessment, lender decisions, tranches, repayments, smart contracts, IPFS and the audit chain are not built yet.
+**Status: Milestone 4 (AI/ML risk assessment).** Implemented: health, authentication, role-based access, Ed25519-signed demo identity credentials, borrower profiles, loan products, loan submission/listing/retrieval, borrower and lender dashboards, the loan state machine, and an ML risk service (Logistic Regression vs Random Forest, SHAP explanations) called by `POST /loans/{loanId}/assess`. All other endpoints are documented in the OpenAPI contract as *planned* and return 404. Lender decisions, tranches, repayments, smart contracts, IPFS and the audit chain are not built yet.
 
 This is a hackathon prototype using synthetic data only. It is not audited and must not be used for real lending.
 
@@ -10,7 +10,7 @@ This is a hackathon prototype using synthetic data only. It is not audited and m
 
 ```
 backend/api/         Express + TypeScript backend API
-backend/ml/          Python FastAPI ML service (placeholder)
+backend/ml/          Python FastAPI ML risk service (see backend/ml/README.md)
 backend/blockchain/  Hardhat smart contracts (placeholder)
 frontend/            Next.js frontend (built independently, empty for now)
 docs/api-spec.yaml  OpenAPI 3.1 contract (shared by backend and frontend)
@@ -84,6 +84,8 @@ Validated at startup. The process exits with a list of invalid variable names (n
 | `AUTH_RATE_LIMIT_MAX` | no | `20` | Per IP per 15 min on credential endpoints |
 | `IDENTITY_SIGNING_KEY` | **yes** | | Base64 32-byte Ed25519 seed. `npm run keys:generate` |
 | `IDENTITY_KEY_ID`, `IDENTITY_ISSUER`, `IDENTITY_CREDENTIAL_TTL` | no | `udyamflow-identity-key-v1`, demo issuer, `365d` | |
+| `ML_SERVICE_TOKEN` | for risk assessment | | Shared secret with the ML service (min 16 chars). Unset: `/assess` returns 503 |
+| `ML_TIMEOUT_MS` | no | `5000` | Timeout for ML calls |
 | `SEED_DEMO_PASSWORD` | seed only | | Used by `npm run seed:demo` |
 | `FRONTEND_ORIGIN` | no | `http://localhost:3000` | Comma-separated CORS origins |
 | `ML_SERVICE_URL` | no | `http://localhost:8001` | |
@@ -164,6 +166,18 @@ Loan status is changed only by backend code through the state machine in `module
 
 Status changes use an atomic compare-and-set (`findOneAndUpdate` filtered on the current status and optionally on `__v`), and every change increments `__v`. Loan numbers (`UF-YYYYMMDD-XXXXXXXX`) are unique-indexed and regenerated on collision. No multi-document transactions are used. They need a MongoDB replica set (Atlas always has one; a standalone `mongod` does not). Add them only after confirming replica-set support.
 
+## AI risk assessment
+
+`POST /loans/{loanId}/assess` (LENDER, ADMIN) sends the loan's stored inputs to the Python ML service, stores the prediction with its SHAP explanation, and moves the loan to `PENDING_LENDER_DECISION`. `GET /loans/{loanId}/risk` returns it. The model gives an estimate only; a lender decides. Setup, methodology and the actual metrics are in [`backend/ml/README.md`](backend/ml/README.md) and [`docs/ml-model-report.md`](docs/ml-model-report.md).
+
+```bash
+cd backend/ml && python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+python -m app.training.train
+ML_SERVICE_TOKEN=<secret> uvicorn app.main:app --host 127.0.0.1 --port 8001
+# backend/api/.env: ML_SERVICE_URL=http://127.0.0.1:8001 and the same ML_SERVICE_TOKEN
+```
+
 ## Demo accounts
 
 ```bash
@@ -177,7 +191,7 @@ Creates `borrower@`, `lender@`, `admin@` and `auditor@demo.udyamflow.test` with 
 
 There are two separate suites.
 
-**Unit and API tests** (`npm test`, 250 tests): fully offline, no database. They use in-memory repositories (`tests/support/memoryRepositories.ts`), so they exercise services, middleware, validation and routes but **not** the Mongoose repositories. `tests/models.test.ts` checks schemas and indexes without connecting. `tests/openapiSync.test.ts` fails if `docs/api-spec.yaml` and the routes disagree.
+**Unit and API tests** (`npm test`, 273 tests): fully offline, no database. They use in-memory repositories (`tests/support/memoryRepositories.ts`), so they exercise services, middleware, validation and routes but **not** the Mongoose repositories. `tests/models.test.ts` checks schemas and indexes without connecting. `tests/openapiSync.test.ts` fails if `docs/api-spec.yaml` and the routes disagree.
 
 **MongoDB integration tests** (`npm run test:integration`): real Mongoose repositories against a real server, in `tests/integration/`. They run only when `MONGODB_TEST_URI` is set (otherwise they are skipped). They never read `MONGODB_URI`. Each run creates a throwaway database named `udyamflow_it_<random>` on that server and drops it afterwards, so use a disposable server.
 
@@ -190,8 +204,10 @@ They cover unique and declared indexes, duplicate `loanNumber`/email/`productId`
 
 `MONGODB_TEST_COMPAT=ferretdb` exists only for local runs against FerretDB (a MongoDB-compatible server). It tolerates the missing TTL index and skips the concurrency and amount-sum checks, because FerretDB 1.24 is not atomic under concurrent updates and mis-sums a `$group` with two `$sum`s. Do not use it with real MongoDB.
 
+**ML service tests:** `cd backend/ml && pytest` (114 tests).
+
 ## Future integration
 
 - **Next.js** (`frontend/`, `http://localhost:3000`): already allowed by CORS; use the OpenAPI spec as the contract.
-- **FastAPI ML** (`backend/ml`, port 8001): reached through `ML_SERVICE_URL`.
+- **FastAPI ML** (`backend/ml`, port 8001): implemented; reached through `ML_SERVICE_URL` with `ML_SERVICE_TOKEN`.
 - **Hardhat** (`backend/blockchain`) and **IPFS**: reached through `BLOCKCHAIN_RPC_URL`, `CONTRACT_ADDRESS`, `IPFS_API_URL`, `IPFS_GATEWAY_URL`.

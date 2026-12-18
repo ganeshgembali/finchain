@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { createApp } from '../src/app.js';
+import type { MlClient } from '../src/integrations/ml/ml.types.js';
 import { loadConfig, type Config } from '../src/config/env.js';
 import { createLogger } from '../src/utils/logger.js';
 import { createMemoryRepositories } from './support/memoryRepositories.js';
@@ -21,7 +22,7 @@ export function testConfig(overrides: NodeJS.ProcessEnv = {}): Config {
 }
 
 export function testApp(
-  opts: { dbUp?: boolean; shuttingDown?: boolean; env?: NodeJS.ProcessEnv } = {},
+  opts: { dbUp?: boolean; shuttingDown?: boolean; env?: NodeJS.ProcessEnv; mlClient?: MlClient } = {},
 ) {
   const config = testConfig(opts.env);
   const repositories = createMemoryRepositories();
@@ -31,6 +32,7 @@ export function testApp(
     pingDatabase: async () => opts.dbUp ?? true,
     isShuttingDown: () => opts.shuttingDown ?? false,
     repositories,
+    ...(opts.mlClient ? { mlClient: opts.mlClient } : {}),
   });
   return Object.assign(app, { repositories, config });
 }
