@@ -10,6 +10,17 @@ import { MongoCredentialRepository } from './modules/identity/repository/credent
 import { createKeyring } from './modules/identity/service/keyring.js';
 import { createIdentityService } from './modules/identity/service/identity.service.js';
 import type { CredentialRepository } from './modules/identity/types/identity.types.js';
+import { MongoBorrowerProfileRepository } from './modules/borrowers/repository/borrowerProfile.mongo.repository.js';
+import { createBorrowerService } from './modules/borrowers/service/borrower.service.js';
+import { createBorrowerDashboardService } from './modules/borrowers/service/borrowerDashboard.service.js';
+import type { BorrowerProfileRepository } from './modules/borrowers/types/borrower.types.js';
+import { createLenderService } from './modules/lenders/service/lender.service.js';
+import { MongoLoanProductRepository } from './modules/loanProducts/repository/loanProduct.mongo.repository.js';
+import { createLoanProductService } from './modules/loanProducts/service/loanProduct.service.js';
+import type { LoanProductRepository } from './modules/loanProducts/types/loanProduct.types.js';
+import { MongoLoanRepository } from './modules/loans/repository/loan.mongo.repository.js';
+import { createLoanService } from './modules/loans/service/loan.service.js';
+import type { LoanRepository } from './modules/loans/types/loan.types.js';
 import { MongoUserRepository } from './modules/users/repository/user.mongo.repository.js';
 import type { UserRepository } from './modules/users/types/user.types.js';
 
@@ -17,12 +28,18 @@ export interface Repositories {
   users: UserRepository;
   refreshTokens: RefreshTokenRepository;
   credentials: CredentialRepository;
+  borrowerProfiles: BorrowerProfileRepository;
+  loanProducts: LoanProductRepository;
+  loans: LoanRepository;
 }
 
 export const createMongoRepositories = (): Repositories => ({
   users: new MongoUserRepository(),
   refreshTokens: new MongoRefreshTokenRepository(),
   credentials: new MongoCredentialRepository(),
+  borrowerProfiles: new MongoBorrowerProfileRepository(),
+  loanProducts: new MongoLoanProductRepository(),
+  loans: new MongoLoanRepository(),
 });
 
 export function createContainer(opts: {
@@ -53,7 +70,30 @@ export function createContainer(opts: {
   });
   const authenticate = createAuthenticate(tokens, repositories.users);
 
-  return { config, logger, repositories, tokens, identity, auth, authenticate };
+  const borrowers = createBorrowerService(repositories.borrowerProfiles);
+  const loanProducts = createLoanProductService(repositories.loanProducts);
+  const loans = createLoanService({
+    loans: repositories.loans,
+    products: repositories.loanProducts,
+    profiles: repositories.borrowerProfiles,
+  });
+  const borrowerDashboard = createBorrowerDashboardService(loans, repositories.borrowerProfiles);
+  const lenders = createLenderService(loans);
+
+  return {
+    config,
+    logger,
+    repositories,
+    tokens,
+    identity,
+    auth,
+    authenticate,
+    borrowers,
+    borrowerDashboard,
+    loanProducts,
+    loans,
+    lenders,
+  };
 }
 
 export type Container = ReturnType<typeof createContainer>;
