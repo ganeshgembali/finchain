@@ -1,8 +1,32 @@
 import { model, Schema } from 'mongoose';
-import { LOAN_STATUSES } from '../types/loan.types.js';
+import { ASSESSMENT_STATUSES, DECISIONS, LOAN_STATUSES } from '../types/loan.types.js';
 
 const wholeRupees = { validator: Number.isInteger, message: '{PATH} must be a whole number' };
-const score = { type: Number, required: true, min: 0, max: 100 };
+const nullableWhole = {
+  validator: (v: unknown) => v === null || v === undefined || Number.isInteger(v),
+  message: '{PATH} must be a whole number',
+};
+// Scores are only ever derived from backend records; null when unavailable.
+const score = { type: Number, default: null, min: 0, max: 100 };
+
+const financialSnapshotSchema = new Schema(
+  {
+    monthlyRevenue: { type: Number, required: true, min: 0, validate: wholeRupees },
+    monthlyBusinessExpenses: { type: Number, required: true, min: 0, validate: wholeRupees },
+    existingMonthlyEmi: { type: Number, required: true, min: 0, validate: wholeRupees },
+    estimatedMonthlyCashFlow: { type: Number, required: true, validate: wholeRupees },
+  },
+  { _id: false },
+);
+
+const cibilSchema = new Schema(
+  {
+    score: { type: Number, default: null, min: 300, max: 900, validate: nullableWhole },
+    source: { type: String, enum: ['BORROWER_PROVIDED', 'NOT_PROVIDED'], required: true },
+    verificationStatus: { type: String, enum: ['UNVERIFIED', 'NOT_PROVIDED'], required: true },
+  },
+  { _id: false },
+);
 
 const loanApplicationSchema = new Schema(
   {
@@ -14,7 +38,7 @@ const loanApplicationSchema = new Schema(
     tenureMonths: { type: Number, required: true, min: 1, max: 120, validate: wholeRupees },
     applicationDate: { type: Date, required: true, default: () => new Date(), index: true },
     status: { type: String, enum: LOAN_STATUSES, required: true, default: 'SUBMITTED', index: true },
-    monthlyIncome: { type: Number, required: true, min: 1, max: 100_000_000, validate: wholeRupees },
+    monthlyIncome: { type: Number, default: null, min: 1, max: 100_000_000, validate: nullableWhole },
     existingMonthlyObligations: {
       type: Number,
       required: true,
@@ -25,6 +49,16 @@ const loanApplicationSchema = new Schema(
     repaymentHistoryScore: score,
     incomeStability: score,
     cashFlowVariability: score,
+    financialSnapshot: { type: financialSnapshotSchema, default: null },
+    cibil: {
+      type: cibilSchema,
+      default: () => ({ score: null, source: 'NOT_PROVIDED', verificationStatus: 'NOT_PROVIDED' }),
+    },
+    assessmentStatus: { type: String, enum: ASSESSMENT_STATUSES, default: 'PENDING', index: true },
+    assessmentMessage: { type: String, default: null, maxlength: 500 },
+    assessmentUpdatedAt: { type: Date, default: null },
+    decision: { type: String, enum: DECISIONS, default: null },
+    approvedAmount: { type: Number, default: null, min: 1, validate: nullableWhole },
     // References to documents created in later milestones.
     riskAssessmentId: { type: Schema.Types.ObjectId, ref: 'RiskAssessment', default: null },
     assignedLenderId: { type: Schema.Types.ObjectId, ref: 'User', default: null, index: true },

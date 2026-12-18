@@ -3,6 +3,8 @@ import type { Config } from '../../../config/env.js';
 import { sendSuccess } from '../../../shared/response.js';
 import type { AuthService } from '../service/auth.service.js';
 import type { AuthSession } from '../types/auth.types.js';
+import type { RegisterBody } from '../validation/auth.validation.js';
+import type { BorrowerProfileInput } from '../../borrowers/types/borrower.types.js';
 
 export const REFRESH_COOKIE = 'udyamflow_refresh';
 
@@ -35,10 +37,22 @@ export function createAuthController(
   const withNoStore = (res: Response) => res.setHeader('Cache-Control', 'no-store');
 
   const register: RequestHandler = async (req, res) => {
-    const session = await service.registerUser(req.body);
+    const { role, institutionName, email, password, name, mobile, dateOfBirth, consents, ...business } =
+      req.body as RegisterBody & { institutionName?: string };
+    const session = await service.registerUser({
+      email,
+      password,
+      name,
+      role,
+      mobile,
+      dateOfBirth,
+      consents,
+      ...(role === 'BORROWER' ? { borrowerProfile: business as BorrowerProfileInput } : {}),
+      ...(role === 'LENDER' && institutionName ? { lenderProfile: { institutionName } } : {}),
+    });
     setRefreshCookie(res, session);
     withNoStore(res);
-    sendSuccess(res, sessionBody(session), 201, 'Registration successful');
+    sendSuccess(res, { ...sessionBody(session), profile: session.profile }, 201, 'Registration successful');
   };
 
   const login: RequestHandler = async (req, res) => {

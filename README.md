@@ -2,7 +2,7 @@
 
 AI-powered, blockchain-based smart lending and financial trust platform.
 
-**Status: Milestone 4 (AI/ML risk assessment).** Implemented: health, authentication, role-based access, Ed25519-signed demo identity credentials, borrower profiles, loan products, loan submission/listing/retrieval, borrower and lender dashboards, the loan state machine, and an ML risk service (Logistic Regression vs Random Forest, SHAP explanations) called by `POST /loans/{loanId}/assess`. All other endpoints are documented in the OpenAPI contract as *planned* and return 404. Lender decisions, tranches, repayments, smart contracts, IPFS and the audit chain are not built yet.
+**Status: backend lending flow complete (registration with role profiles → loan application → automatic ML risk assessment → lender approve/reduce/reject).** Implemented: health, authentication, role-based access, Ed25519-signed demo identity credentials, borrower profiles, loan products, loan submission/listing/retrieval, borrower and lender dashboards, the loan state machine, and an ML risk service (Logistic Regression vs Random Forest, SHAP explanations) called by `POST /loans/{loanId}/assess`. All other endpoints are documented in the OpenAPI contract as *planned* and return 404. Disbursement/tranches, repayments, smart contracts, IPFS and the audit chain are not built yet. OTP is handled by the frontend; there are no backend OTP routes.
 
 This is a hackathon prototype using synthetic data only. It is not audited and must not be used for real lending.
 
@@ -146,17 +146,29 @@ The format is a UDYAMFLOW demo format, not a W3C Verifiable Credential. No Aadha
 
 Key rotation: issue new credentials under a new `IDENTITY_KEY_ID` and seed; credentials carry their `keyId`, and retired public keys can be registered in the keyring so older credentials still verify.
 
+## Frontend API contract
+
+[`docs/FRONTEND_API_CONTRACT.md`](docs/FRONTEND_API_CONTRACT.md) documents every implemented route with real request/response examples captured from a live run. The full schema is `docs/api-spec.yaml`.
+
+End-to-end flow:
+
+1. `POST /auth/register`: a BORROWER registers with a business profile; a LENDER registers with `institutionName`.
+2. `POST /loans`: the application is saved, then assessed automatically by the ML service. It becomes `PENDING_LENDER_DECISION`. If the ML call fails it stays `SUBMITTED` with `assessmentStatus: FAILED`, and a lender can retry with `POST /loans/{id}/assess`.
+3. `GET /lender/applications`: the lender queue, with business details, the financial snapshot, CIBIL (borrower-provided, unverified, not an ML feature), the risk result with SHAP factors, and a recommendation.
+4. `PATCH /lender/applications/{id}/decision`: approve the full amount or a lower one, or reject. Only one decision per loan is allowed.
+
 ## Borrowers, products and loans
 
 | Endpoint | Roles | Notes |
 | --- | --- | --- |
-| `GET/PUT /borrower/profile` | BORROWER | PUT creates (201) or replaces (200). Owner comes from the token. |
+| `GET/PUT /borrower/profile` | BORROWER | Profile is created at registration; PUT is a partial update of business/financial fields (protected fields rejected). PAN/GSTIN masked in responses. |
 | `GET /borrower/dashboard` | BORROWER | Aggregated from stored loans |
 | `GET /loan-products`, `GET /loan-products/:productId` | any signed-in user | Non-admins see ACTIVE products only |
 | `POST /loan-products`, `PATCH /loan-products/:productId` | ADMIN | `productId` is a unique code such as `EDU-LOAN` |
-| `POST /loans` | BORROWER | Body: `productId`, `requestedAmount`, `purpose`, `tenureMonths`. Financial inputs are copied from the profile. |
+| `POST /loans` | BORROWER | Body: `productId`, `requestedAmount`, `purpose`, `tenureMonths`, optional `cibilScore`. Financials are snapshotted from the profile; risk assessment runs automatically. |
 | `GET /loans`, `GET /loans/:loanId` | all roles, scoped | Borrower: own. Lender: assigned to them, or unassigned and open (SUBMITTED, ASSESSED, PENDING_LENDER_DECISION). Admin and auditor: all, read-only. Others' loans return 404. |
-| `GET /lender/applications`, `GET /lender/dashboard` | LENDER | |
+| `GET /lender/applications`, `GET /lender/dashboard` | LENDER, ADMIN | Review details included; PAN masked |
+| `PATCH /lender/applications/:loanId/decision` | LENDER, ADMIN | `APPROVE` + `approvedAmount` ≤ requested, or `REJECT`; `decisionNotes` required |
 
 List endpoints accept `page`, `limit` (max 100), `status`, `productId`, `from`, `to`, `sortBy` (`applicationDate`, `requestedAmount`, `status`, `loanNumber`) and `order`. Unknown parameters are rejected. Responses carry `meta: { page, limit, total, totalPages }`.
 
@@ -178,6 +190,46 @@ ML_SERVICE_TOKEN=<secret> uvicorn app.main:app --host 127.0.0.1 --port 8001
 # backend/api/.env: ML_SERVICE_URL=http://127.0.0.1:8001 and the same ML_SERVICE_TOKEN
 ```
 
+## Running the backend (Windows CMD)
+
+Three backend terminals, in this order. The frontend is started separately by the frontend team; it should use `http://localhost:3000` (not `127.0.0.1`) so the refresh cookie set by `localhost:5000` is same-site.
+
+**1. MongoDB** (Docker, from the repo root; or start your local MongoDB service instead)
+
+```bat
+docker compose up -d mongo
+```
+
+Set `MONGODB_URI` in `backend\api\.env` to match your port mapping, for example `mongodb://127.0.0.1:27018/udyamflow` if you map 27018.
+
+**2. ML service** (port 8001)
+
+```bat
+cd backend\ml
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements-dev.txt
+python -m app.training.train
+if not exist .env copy .env.example .env
+rem edit .env: set ML_SERVICE_TOKEN (16+ characters)
+uvicorn app.main:app --host 127.0.0.1 --port 8001
+```
+
+**3. Express API** (port 5000)
+
+```bat
+cd backend\api
+npm install
+if not exist .env copy .env.example .env
+rem edit .env: MONGODB_URI, JWT_ACCESS_SECRET, JWT_REFRESH_SECRET, IDENTITY_SIGNING_KEY (npm run keys:generate),
+rem           ML_SERVICE_URL=http://127.0.0.1:8001 and the SAME ML_SERVICE_TOKEN as backend\ml\.env
+set "SEED_DEMO_PASSWORD=Demo-Pass-12345"
+npm run seed:demo
+npm run dev
+```
+
+For a live demo with many sign-ins, consider `AUTH_RATE_LIMIT_MAX=100` in `backend\api\.env` (default 20 per 15 minutes per IP).
+
 ## Demo accounts
 
 ```bash
@@ -185,13 +237,13 @@ cd backend/api
 SEED_DEMO_PASSWORD='choose-a-password-1' npm run seed:demo
 ```
 
-Creates `borrower@`, `lender@`, `admin@` and `auditor@demo.udyamflow.test` with the password you set, plus four demo loan products: `EDU-LOAN`, `SMALL-BIZ`, `MICRO-ENT` and `EMERGENCY` (idempotent; refuses to run with `NODE_ENV=production`). Admin and auditor accounts exist only through this script.
+Creates `borrower@` (with a synthetic business profile), `lender@` (with an institution profile), `admin@` and `auditor@demo.udyamflow.test` with the password you set, plus four demo loan products: `EDU-LOAN`, `SMALL-BIZ`, `MICRO-ENT` and `EMERGENCY` (idempotent; refuses to run with `NODE_ENV=production`). Admin and auditor accounts exist only through this script.
 
 ## Testing
 
 There are two separate suites.
 
-**Unit and API tests** (`npm test`, 273 tests): fully offline, no database. They use in-memory repositories (`tests/support/memoryRepositories.ts`), so they exercise services, middleware, validation and routes but **not** the Mongoose repositories. `tests/models.test.ts` checks schemas and indexes without connecting. `tests/openapiSync.test.ts` fails if `docs/api-spec.yaml` and the routes disagree.
+**Unit and API tests** (`npm test`, 366 tests): fully offline, no database. They use in-memory repositories (`tests/support/memoryRepositories.ts`), so they exercise services, middleware, validation and routes but **not** the Mongoose repositories. `tests/models.test.ts` checks schemas and indexes without connecting. `tests/openapiSync.test.ts` fails if `docs/api-spec.yaml` and the routes disagree.
 
 **MongoDB integration tests** (`npm run test:integration`): real Mongoose repositories against a real server, in `tests/integration/`. They run only when `MONGODB_TEST_URI` is set (otherwise they are skipped). They never read `MONGODB_URI`. Each run creates a throwaway database named `udyamflow_it_<random>` on that server and drops it afterwards, so use a disposable server.
 
@@ -204,7 +256,7 @@ They cover unique and declared indexes, duplicate `loanNumber`/email/`productId`
 
 `MONGODB_TEST_COMPAT=ferretdb` exists only for local runs against FerretDB (a MongoDB-compatible server). It tolerates the missing TTL index and skips the concurrency and amount-sum checks, because FerretDB 1.24 is not atomic under concurrent updates and mis-sums a `$group` with two `$sum`s. Do not use it with real MongoDB.
 
-**ML service tests:** `cd backend/ml && pytest` (114 tests).
+**ML service tests:** `cd backend/ml && pytest` (119 tests).
 
 ## Future integration
 

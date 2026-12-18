@@ -148,6 +148,8 @@ All responses use the same envelope as the Express API: `{ success, data, messag
 | GET | `/model/feature-importance` | global mean-|SHAP| importance |
 | POST | `/predict` | default probability, risk category, SHAP factors, summary |
 
+**Missing history features (API v1.1.0).** `repaymentHistoryScore`, `incomeStability` and `cashFlowVariability` may be `null` (the key must still be sent). The pipeline's `SimpleImputer(strategy="median")`, fitted on the training split, fills them: repaymentHistoryScore 71.1, incomeStability 62.2, cashFlowVariability 37.95 for the committed run. Each filled feature is listed in `imputedFeatures` with its value and source, and flagged `imputed: true` in `topFactors`. The model artifact, feature order and transformations are unchanged. The Express API sends null for these three because it has no repayment records or financial time series yet.
+
 `POST /predict` validation: exactly the seven input fields (unknown fields rejected), JSON numbers only (strings, booleans, `NaN` and `Infinity` rejected), `monthlyIncome` ₹1,000-₹10,00,000, `existingMonthlyObligations` ₹0-₹10,00,000 and at most 3× income, `requestedAmount` ₹1,000-₹1,00,00,000, `tenureMonths` integer 1-120, scores 0-100. Valid inputs outside the training range get an `inputWarnings` entry.
 
 Example (output from the trained model above):

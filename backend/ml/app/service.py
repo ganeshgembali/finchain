@@ -22,6 +22,7 @@ DISCLAIMER = (
     "It is not a credit decision. A human lender decides whether to approve or reject the loan."
 )
 TOP_FACTORS = 5
+IMPUTATION_SOURCE = "SimpleImputer(strategy='median') fitted on the training split (part of the model pipeline)"
 
 
 def classify_risk(probability: float, medium: float, high: float) -> str:
@@ -44,6 +45,11 @@ def format_value(feature: str, value: float) -> str:
     return f"{value:.2f}"
 
 
+def _factor_text(f: dict[str, Any]) -> str:
+    text = f"{f['label']} ({format_value(f['feature'], f['value'])}"
+    return text + (", imputed)" if f.get("imputed") else ")")
+
+
 def build_summary(probability: float, category: str, factors: list[dict[str, Any]]) -> str:
     """Plain-English text assembled from the real SHAP-ranked factors (nothing is hard-coded per borrower)."""
     up = [f for f in factors if f["direction"] == "INCREASES_RISK"]
@@ -52,13 +58,13 @@ def build_summary(probability: float, category: str, factors: list[dict[str, Any
     if up:
         parts.append(
             "Factors that raised the estimate: "
-            + "; ".join(f"{f['label']} ({format_value(f['feature'], f['value'])})" for f in up)
+            + "; ".join(_factor_text(f) for f in up)
             + "."
         )
     if down:
         parts.append(
             "Factors that lowered it: "
-            + "; ".join(f"{f['label']} ({format_value(f['feature'], f['value'])})" for f in down)
+            + "; ".join(_factor_text(f) for f in down)
             + "."
         )
     parts.append("This is an estimate from synthetic training data, not a decision.")
@@ -73,6 +79,16 @@ class PredictionService:
         self.medium, self.high = medium, high
         self.explainer = RiskExplainer(bundle)
         self.ranges: dict[str, dict[str, float]] = bundle.metadata.get("trainingRanges", {})
+        self.imputer_values = self._imputer_values(bundle)
+
+    @staticmethod
+    def _imputer_values(bundle: ModelBundle) -> dict[str, float]:
+        """Training-derived fill values from the fitted imputer inside the pipeline."""
+        try:
+            imputer = bundle.pipeline.named_steps["prep"].named_steps["impute"]
+            return {str(f): float(v) for f, v in zip(imputer.feature_names_in_, imputer.statistics_)}
+        except (KeyError, AttributeError):
+            return {}
 
     @property
     def model_version(self) -> str:
@@ -82,6 +98,8 @@ class PredictionService:
         out = []
         for f in MODEL_FEATURES:
             r = self.ranges.get(f)
+            if pd.isna(row[f]):
+                continue  # imputed, reported separately
             if r and not (r["min"] <= row[f] <= r["max"]):
                 out.append(
                     f"{FEATURE_LABELS[f]} ({format_value(f, float(row[f]))}) is outside the range seen in "
@@ -89,20 +107,26 @@ class PredictionService:
                 )
         return out
 
-    def predict(self, inputs: dict[str, float]) -> dict[str, Any]:
+    def predict(self, inputs: dict[str, float | None]) -> dict[str, Any]:
         X = feature_frame(pd.DataFrame([inputs]))
+        missing = [f for f in MODEL_FEATURES if pd.isna(X.iloc[0][f])]
+        if any(f not in self.imputer_values for f in missing):
+            raise ValueError("model pipeline has no imputer for a missing feature")
         probability = float(self.bundle.pipeline.predict_proba(X)[0, 1])
         explanation = self.explainer.explain(X)
         row = X.iloc[0]
 
+        # The value the model actually used: the imputed one for missing features.
+        used = {f: (self.imputer_values[f] if f in missing else float(row[f])) for f in MODEL_FEATURES}
         ranked = sorted(explanation.contributions.items(), key=lambda kv: abs(kv[1]), reverse=True)
         factors = [
             {
                 "feature": f,
                 "label": FEATURE_LABELS[f],
-                "value": float(row[f]),
+                "value": used[f],
                 "contribution": float(c),
                 "direction": "INCREASES_RISK" if c > 0 else "DECREASES_RISK",
+                "imputed": f in missing,
             }
             for f, c in ranked[:TOP_FACTORS]
             if c != 0
@@ -117,8 +141,17 @@ class PredictionService:
                 "modelType": self.bundle.model_type,
                 "predictedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             },
-            "inputFeatures": {f: float(row[f]) for f in INPUT_FEATURES},
+            "inputFeatures": {f: (None if f in missing else float(row[f])) for f in INPUT_FEATURES},
             "derivedFeatures": {f: float(row[f]) for f in DERIVED_FEATURES},
+            "imputedFeatures": [
+                {
+                    "feature": f,
+                    "label": FEATURE_LABELS[f],
+                    "imputedValue": self.imputer_values[f],
+                    "source": IMPUTATION_SOURCE,
+                }
+                for f in missing
+            ],
             "explanation": {
                 "method": explanation.method,
                 "contributionUnit": explanation.output_space,

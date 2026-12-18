@@ -11,7 +11,7 @@ import { DuplicateKeyError } from '../../src/shared/errors.js';
 import { generateLoanNumber } from '../../src/modules/loans/service/loanNumber.js';
 import { createLogger } from '../../src/utils/logger.js';
 import { pingDatabase } from '../../src/database/mongo.js';
-import { PASSWORD, testConfig, uniqueEmail, validProduct, validProfile } from '../helpers.js';
+import { PASSWORD, lenderFields, testConfig, uniqueEmail, validProduct, validProfile } from '../helpers.js';
 import { buildAllIndexes, connectTestDatabase, disconnectTestDatabase, hasTestDatabase } from './mongo.js';
 
 // Real MongoDB. Skipped (not failed) when MONGODB_TEST_URI is not configured.
@@ -41,9 +41,11 @@ describe.skipIf(!hasTestDatabase)('MongoDB integration (real database, real repo
     status: 'SUBMITTED',
     monthlyIncome: 40000,
     existingMonthlyObligations: 0,
-    repaymentHistoryScore: 80,
-    incomeStability: 70,
-    cashFlowVariability: 20,
+    repaymentHistoryScore: null,
+    incomeStability: null,
+    cashFlowVariability: null,
+    financialSnapshot: { monthlyRevenue: 90000, monthlyBusinessExpenses: 50000, existingMonthlyEmi: 0, estimatedMonthlyCashFlow: 40000 },
+    cibil: { score: null, source: 'NOT_PROVIDED', verificationStatus: 'NOT_PROVIDED' },
     ...over,
   });
 
@@ -80,13 +82,45 @@ describe.skipIf(!hasTestDatabase)('MongoDB integration (real database, real repo
       await repos.loanProducts.create({ ...validProduct, productId: 'DUP-1', status: 'ACTIVE' });
       await expect(repos.loanProducts.create({ ...validProduct, productId: 'dup-1', status: 'ACTIVE' })).rejects.toBeInstanceOf(DuplicateKeyError);
     });
-    it('keeps exactly one profile per user under concurrent first-time upserts', async () => {
+    it('keeps exactly one profile per user under concurrent creates', async () => {
       const userId = new Types.ObjectId().toHexString();
-      const results = await Promise.all(
-        Array.from({ length: 6 }, (_, i) => repos.borrowerProfiles.upsert(userId, { ...validProfile, monthlyIncome: 1000 + i } as never)),
+      const results = await Promise.allSettled(
+        Array.from({ length: 6 }, (_, i) => repos.borrowerProfiles.create(userId, { ...validProfile, monthlyRevenue: 100000 + i } as never)),
       );
-      expect(results.filter((r) => r.created)).toHaveLength(1);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
       expect(await BorrowerProfileModel.countDocuments({ userId })).toBe(1);
+    });
+
+    it('rejects duplicate mobile numbers but allows many users without one (sparse index)', async () => {
+      await repos.users.create({ email: uniqueEmail('m1'), name: 'A', passwordHash: 'x', role: 'BORROWER', mobile: '9123456780' });
+      await expect(
+        repos.users.create({ email: uniqueEmail('m2'), name: 'B', passwordHash: 'x', role: 'BORROWER', mobile: '9123456780' }),
+      ).rejects.toMatchObject({ field: 'mobile' });
+      await repos.users.create({ email: uniqueEmail('n1'), name: 'C', passwordHash: 'x', role: 'BORROWER' });
+      await repos.users.create({ email: uniqueEmail('n2'), name: 'D', passwordHash: 'x', role: 'BORROWER' });
+    });
+
+    it('allows only one decision per loan (unique index)', async () => {
+      const loanId = new Types.ObjectId().toHexString();
+      const d = { loanId, lenderId: new Types.ObjectId().toHexString(), decision: 'REJECT' as const, approvedAmount: null, decisionNotes: 'no', riskAssessmentId: null, decidedAt: new Date() };
+      const results = await Promise.allSettled([repos.loanDecisions.create(d), repos.loanDecisions.create({ ...d, decision: 'APPROVE', approvedAmount: 1000 })]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(results.find((r) => r.status === 'rejected')).toMatchObject({ reason: expect.any(DuplicateKeyError) });
+    });
+
+    it('stores and reads back CIBIL, financial snapshot and assessment status', async () => {
+      const loan = await repos.loans.create(newLoan({ cibil: { score: 735, source: 'BORROWER_PROVIDED', verificationStatus: 'UNVERIFIED' } }));
+      await repos.loans.setAssessment(loan.id, 'FAILED', 'ML_UNAVAILABLE: test');
+      const stored = await repos.loans.findById(loan.id);
+      expect(stored).toMatchObject({
+        cibil: { score: 735, source: 'BORROWER_PROVIDED', verificationStatus: 'UNVERIFIED' },
+        financialSnapshot: { estimatedMonthlyCashFlow: 40000 },
+        assessmentStatus: 'FAILED',
+        assessmentMessage: 'ML_UNAVAILABLE: test',
+        version: 0, // assessment metadata does not bump the workflow version
+      });
+      const t = await repos.loans.transition(loan.id, 'SUBMITTED', 'PENDING_LENDER_DECISION', { assessmentStatus: 'NEEDS_REVIEW', approvedAmount: null });
+      expect(t).toMatchObject({ status: 'PENDING_LENDER_DECISION', assessmentStatus: 'NEEDS_REVIEW', version: 1 });
     });
   });
 
@@ -214,7 +248,7 @@ describe.skipIf(!hasTestDatabase)('MongoDB integration (real database, real repo
       await repos.users.create({ email: adminEmail, name: 'Admin', role: 'ADMIN', passwordHash: await argon2idHasher.hash(PASSWORD) });
       const admin = (await request(app).post(`${api}/auth/login`).send({ email: adminEmail, password: PASSWORD })).body.data.accessToken;
       const reg = (role: string) =>
-        request(app).post(`${api}/auth/register`).send({ email: uniqueEmail(role), password: PASSWORD, name: 'T', role });
+        request(app).post(`${api}/auth/register`).send({ email: uniqueEmail(role), password: PASSWORD, name: 'T', role, ...(role === 'LENDER' ? lenderFields : validProfile) });
       const borrowerRes = await reg('BORROWER');
       const lenderRes = await reg('LENDER');
       expect(borrowerRes.status).toBe(201);
@@ -225,7 +259,7 @@ describe.skipIf(!hasTestDatabase)('MongoDB integration (real database, real repo
       expect(refresh.status).toBe(200);
 
       expect((await request(app).post(`${api}/loan-products`).set('Authorization', `Bearer ${admin}`).send(validProduct)).status).toBe(201);
-      expect((await request(app).put(`${api}/borrower/profile`).set(b).send(validProfile)).status).toBe(201);
+      expect((await request(app).put(`${api}/borrower/profile`).set(b).send({ city: 'Guntur' })).status).toBe(200);
       const lenderPendingBefore = (await request(app).get(`${api}/lender/dashboard`).set(l)).body.data.pendingApplications as number;
       const loan = await request(app).post(`${api}/loans`).set(b).send({ productId: 'TEST-LOAN', requestedAmount: 100000, purpose: 'Equipment purchase', tenureMonths: 12 });
       expect(loan.status).toBe(201);

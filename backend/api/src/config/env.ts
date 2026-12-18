@@ -38,6 +38,11 @@ const envSchema = z
     AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
     ML_SERVICE_TOKEN: z.preprocess(emptyToUndefined, z.string().min(16, 'must be at least 16 characters').optional()),
     ML_TIMEOUT_MS: z.coerce.number().int().min(200).max(30_000).default(5000),
+    // HACKATHON_DEMO_POLICY for the recommended loan amount (not a banking or regulatory rule).
+    RECOMMENDATION_MAX_INSTALLMENT_RATIO: z.coerce.number().gt(0).max(1).default(0.5),
+    RECOMMENDATION_MEDIUM_RISK_FACTOR: z.coerce.number().gt(0).max(1).default(0.75),
+    // Optional absolute ceiling for any approved amount (whole INR). Empty means none.
+    LENDER_MAX_APPROVAL_AMOUNT: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().optional()),
     IDENTITY_SIGNING_KEY: z
       .string({ error: 'IDENTITY_SIGNING_KEY is required' })
       .refine(

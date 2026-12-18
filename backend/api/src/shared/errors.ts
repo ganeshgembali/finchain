@@ -39,3 +39,12 @@ export class DuplicateKeyError extends Error {
 
 export const isMongoDuplicateKey = (err: unknown): err is { code: number; keyPattern?: object } =>
   typeof err === 'object' && err !== null && (err as { code?: number }).code === 11000;
+
+/** Best-effort name of the field that violated a unique index (keyPattern, keyValue or message). */
+export function duplicateKeyField(err: unknown, candidates: string[], fallback: string): string {
+  const e = err as { keyPattern?: object; keyValue?: object; message?: string };
+  const keys = Object.keys(e.keyPattern ?? e.keyValue ?? {});
+  const fromKeys = candidates.find((c) => keys.includes(c));
+  if (fromKeys) return fromKeys;
+  return candidates.find((c) => String(e.message ?? '').includes(c)) ?? fallback;
+}

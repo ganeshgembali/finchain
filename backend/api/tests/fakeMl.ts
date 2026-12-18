@@ -18,13 +18,16 @@ export function mlPrediction(features: MlFeatures, over: Partial<MlPrediction['a
     },
     inputFeatures: { ...features },
     derivedFeatures: { projectedObligationRatio: projected },
+    imputedFeatures: (['repaymentHistoryScore', 'incomeStability', 'cashFlowVariability'] as const)
+      .filter((f) => features[f] === null)
+      .map((f) => ({ feature: f, label: f, imputedValue: 50, source: 'test imputer' })),
     explanation: {
       method: 'SHAP LinearExplainer',
       contributionUnit: 'log-odds',
       baseValue: -2,
       topFactors: [
-        { feature: 'projectedObligationRatio', label: 'Projected obligation ratio', value: projected, contribution: 0.5, direction: 'INCREASES_RISK' },
-        { feature: 'repaymentHistoryScore', label: 'Repayment history score', value: features.repaymentHistoryScore, contribution: -0.3, direction: 'DECREASES_RISK' },
+        { feature: 'projectedObligationRatio', label: 'Projected obligation ratio', value: projected, contribution: 0.5, direction: 'INCREASES_RISK', imputed: false },
+        { feature: 'repaymentHistoryScore', label: 'Repayment history score', value: features.repaymentHistoryScore ?? 50, contribution: -0.3, direction: 'DECREASES_RISK', imputed: features.repaymentHistoryScore === null },
       ],
       summary: 'Test summary.',
     },

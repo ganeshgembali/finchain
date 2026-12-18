@@ -6,7 +6,7 @@ info:
   description: |
     REST API for UDYAMFLOW.
 
-    **Implementation status (Milestone 4):** risk assessment (`/loans/{loanId}/assess`, `/loans/{loanId}/risk`) is added to the Milestone 3 set below.
+    **Implementation status:** registration with role profiles, automatic risk assessment on submission, CIBIL capture and lender decisions (`PATCH /lender/applications/{loanId}/decision`) are implemented on top of the Milestone 3-4 set below. OTP is not part of this API.
 
     **Milestone 3:** `Health`, `Authentication`, `Identity`, `Borrower`, `Loan Products`, `Lender` and loan submission/listing/retrieval are implemented.
     Every other operation is marked `x-status: planned` and prefixed with **[PLANNED]**.
@@ -33,7 +33,7 @@ tags:
   - name: Loan Products
     description: Demo loan products (admin-managed).
   - name: Loans
-    description: 'Loan applications. Submission, listing and retrieval are implemented. Lender decisions are [PLANNED].'
+    description: 'Loan applications: submission (with automatic risk assessment), listing and retrieval.'
   - name: Lender
     description: Lender dashboard and application queue.
   - name: Risk Assessment
@@ -97,17 +97,45 @@ paths:
       operationId: register
       summary: Register a borrower or lender account
       description: |
-        Creates the account, issues a signed demo identity credential and starts a session.
+        Creates the account and its role profile (borrower business profile or lender institution),
+        issues a signed demo identity credential and starts a session (auto-login).
         `ADMIN` and `AUDITOR` accounts cannot be self-registered.
         The refresh token is returned only as an HttpOnly cookie (`udyamflow_refresh`).
         Rate limited (stricter than the global limit).
+
+        **OTP is outside this API.** `emailVerificationToken` and `mobileVerificationToken` are accepted
+        for compatibility with the frontend form and then discarded: not validated, stored, logged or
+        returned. The backend does not mark email or mobile as verified.
+
+        If the role profile cannot be saved, the user is deleted again, so no half-registered account remains.
+        Duplicates: `409 EMAIL_TAKEN` or `409 MOBILE_TAKEN`.
       security: []
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/RegisterRequest' }
-            example: { email: borrower@example.test, password: 'Str0ng-Test-Pass1', name: Asha Demo, role: BORROWER }
+            examples:
+              borrower:
+                value:
+                  name: Aarav Kumar
+                  email: aarav@example.com
+                  mobile: '9876543210'
+                  password: StrongPassword@123
+                  role: BORROWER
+                  dateOfBirth: '1999-04-21'
+                  consents: { privacyNotice: true, identityVerification: true }
+                  pan: ABCDE1234F
+                  businessName: Aarav Traders
+                  businessType: PROPRIETORSHIP
+                  yearsOperating: 3
+                  monthlyRevenue: 150000
+                  monthlyBusinessExpenses: 90000
+                  existingMonthlyEmi: 5000
+                  city: Vijayawada
+                  state: Andhra Pradesh
+              lender:
+                value: { name: Lena Lender, email: lena@example.com, password: StrongPassword@123, role: LENDER, institutionName: Sample Finance }
       responses:
         '201':
           description: Account created.
@@ -115,7 +143,18 @@ paths:
             Set-Cookie: { $ref: '#/components/headers/RefreshCookie' }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/AuthResponse' }
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/AuthResponse' }
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          profile:
+                            oneOf:
+                              - { $ref: '#/components/schemas/BorrowerProfile' }
+                              - { $ref: '#/components/schemas/LenderProfile' }
         '400': { $ref: '#/components/responses/ValidationError' }
         '409': { $ref: '#/components/responses/Conflict' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
@@ -298,7 +337,10 @@ paths:
       tags: [Borrower]
       operationId: getBorrowerProfile
       summary: Get the caller's borrower profile (BORROWER)
-      description: Returns `404 PROFILE_NOT_FOUND` until the profile has been created with PUT.
+      description: |
+        The profile saved at registration. PAN and GSTIN are masked (`panMasked`, `gstinMasked`);
+        the full values are never returned. `estimatedMonthlyCashFlow` = revenue - expenses.
+        `404 PROFILE_NOT_FOUND` if the borrower has no profile.
       responses:
         '200':
           description: OK.
@@ -316,23 +358,20 @@ paths:
     put:
       tags: [Borrower]
       operationId: putBorrowerProfile
-      summary: Create or replace the caller's borrower profile (BORROWER)
+      summary: Update the caller's borrower profile (BORROWER)
       description: |
-        Full replacement: every field is required. Returns `201` when the profile is created and `200` when it is updated.
-        The owner is always the authenticated user; a `userId` in the body is rejected.
-        Synthetic data only. Do not submit Aadhaar, PAN or bank details.
+        Partial update of borrower-editable fields (at least one). Returns `200`.
+        If the borrower has no profile yet it is created (`201`), which requires businessName, businessType,
+        monthlyRevenue, monthlyBusinessExpenses and existingMonthlyEmi (`422 PROFILE_INCOMPLETE` otherwise).
+        Protected fields are rejected with 400: userId, role, status, repaymentHistoryScore, incomeStability,
+        cashFlowVariability, riskScore, recommendedAmount, verification flags.
+        Existing loan applications keep the figures they were submitted with. Synthetic data only.
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/BorrowerProfileInput' }
-            example:
-              monthlyIncome: 45000
-              existingMonthlyObligations: 5000
-              repaymentHistoryScore: 82
-              incomeStability: 75
-              cashFlowVariability: 30
-              employmentOrBusinessType: SELF_EMPLOYED
+            example: { monthlyRevenue: 160000, monthlyBusinessExpenses: 95000, city: Guntur }
       responses:
         '200':
           description: Profile updated.
@@ -357,6 +396,7 @@ paths:
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
   /borrower/dashboard:
     get:
       tags: [Borrower]
@@ -498,19 +538,30 @@ paths:
       operationId: createLoan
       summary: Submit a loan application (BORROWER)
       description: |
-        The borrower is the authenticated user. Financial inputs are copied from the caller's borrower
-        profile at submission time (create it first with `PUT /borrower/profile`).
-        The application starts as `SUBMITTED`. Clients cannot set status, borrower, risk or decision fields.
+        The borrower is the authenticated user. Revenue, expenses and EMI are copied from the borrower
+        profile into `financialSnapshot` at submission time. Clients cannot set borrower, status, risk,
+        recommendation, repayment history, lender or decision fields.
         Product rules are checked: product must exist and be `ACTIVE`; amount and tenure must be within the product limits.
+
+        `cibilScore` is optional (integer 300-900, or null/absent). It is stored as borrower-provided and
+        unverified, shown to lenders, and is **not** an input of the ML model.
+
+        The application is saved first, then the risk assessment runs automatically (no frontend call needed):
+        - `assessmentStatus: COMPLETED`: model result stored, `status: PENDING_LENDER_DECISION`, `risk` summary included.
+        - `NEEDS_REVIEW`: the model cannot score it (e.g. cash flow outside the model's range); `status:
+          PENDING_LENDER_DECISION` for manual lender review, `risk: null`.
+        - `FAILED`: the ML call failed (e.g. service down); `status: SUBMITTED`, `risk: null`; a lender can retry
+          with `POST /loans/{loanId}/assess`.
+        The response is `201` in all three cases. The model never approves or rejects.
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/CreateLoanRequest' }
-            example: { productId: SMALL-BIZ, requestedAmount: 100000, purpose: Buy a sewing machine, tenureMonths: 12 }
+            example: { productId: SMALL-BIZ, requestedAmount: 100000, purpose: Working capital, tenureMonths: 12, cibilScore: 735 }
       responses:
         '201':
-          description: Application submitted.
+          description: Application saved (see assessmentStatus for the automatic assessment outcome).
           content:
             application/json:
               schema:
@@ -518,7 +569,13 @@ paths:
                   - { $ref: '#/components/schemas/SuccessEnvelope' }
                   - type: object
                     properties:
-                      data: { $ref: '#/components/schemas/Loan' }
+                      data:
+                        allOf:
+                          - { $ref: '#/components/schemas/Loan' }
+                          - type: object
+                            properties:
+                              risk:
+                                oneOf: [{ $ref: '#/components/schemas/RiskSummary' }, { type: 'null' }]
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -607,6 +664,10 @@ paths:
         The model only estimates risk. It never approves or rejects a loan; a lender decides later.
         Loans in any state other than `SUBMITTED` return `409 INVALID_STATE_TRANSITION`.
         Lenders can only assess loans they may see (same visibility as `GET /loans`).
+        Assessment normally runs automatically on `POST /loans`; this endpoint is the retry path for
+        applications whose automatic assessment FAILED (they stay `SUBMITTED`).
+        Response: the stored assessment plus `loanStatus` and `assessmentStatus`; or, if the model cannot
+        score the application, `{ loanId, assessmentStatus: NEEDS_REVIEW, assessmentMessage, loanStatus, risk: null }`.
 
         Error codes specific to this endpoint:
         `ML_NOT_CONFIGURED` (503, `ML_SERVICE_TOKEN` unset), `ML_UNAVAILABLE` (503, timeout or unreachable),
@@ -641,7 +702,8 @@ paths:
       summary: Get the latest risk assessment for a loan
       description: |
         Visible to the owning borrower, permitted lenders, admins and auditors (same rule as `GET /loans/{loanId}`).
-        Returns `404 RISK_NOT_FOUND` until the loan has been assessed.
+        Returns `404 RISK_NOT_FOUND` when no model result exists; `error.details` then carries
+        `assessmentStatus` and `assessmentMessage` (PENDING, NEEDS_REVIEW or FAILED).
       responses:
         '200':
           description: Risk assessment.
@@ -656,43 +718,13 @@ paths:
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
-  /loans/{loanId}/decision:
-    parameters:
-      - { $ref: '#/components/parameters/LoanId' }
-    post:
-      tags: [Loans]
-      operationId: decideLoan
-      summary: "[PLANNED] Approve or reject a loan (lender)"
-      x-status: planned
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/LoanDecisionRequest' }
-      responses:
-        '200':
-          description: Updated loan.
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - { $ref: '#/components/schemas/SuccessEnvelope' }
-                  - type: object
-                    properties:
-                      data: { $ref: '#/components/schemas/Loan' }
-        '400': { $ref: '#/components/responses/ValidationError' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
-
   /lender/dashboard:
     get:
       tags: [Lender]
       operationId: getLenderDashboard
-      summary: Lender dashboard (LENDER)
+      summary: Lender dashboard (LENDER, ADMIN)
       description: |
-        Computed over the applications this lender may see (see `GET /loans`).
+        Computed over the applications this lender may see (see `GET /loans`); ADMIN sees all.
         `pendingApplications` counts SUBMITTED, ASSESSED and PENDING_LENDER_DECISION.
       responses:
         '200':
@@ -711,8 +743,13 @@ paths:
     get:
       tags: [Lender]
       operationId: listLenderApplications
-      summary: Applications available for lender review (LENDER)
-      description: Same scope, filters, sorting and pagination as `GET /loans` for a lender.
+      summary: Applications available for lender review (LENDER, ADMIN)
+      description: |
+        Shared queue: unassigned applications in SUBMITTED, ASSESSED or PENDING_LENDER_DECISION plus any assigned
+        to the caller (ADMIN sees all). Same filters, sorting and pagination as `GET /loans`.
+        Each item is a `Loan` plus `review`: borrower/business details (PAN masked; no contact data), the
+        financial snapshot, CIBIL, assessment status, risk summary with SHAP factors, imputed features and
+        warnings, and the recommendation.
       parameters:
         - { $ref: '#/components/parameters/Page' }
         - { $ref: '#/components/parameters/Limit' }
@@ -736,13 +773,58 @@ paths:
           schema: { type: string, enum: [asc, desc], default: desc }
       responses:
         '200':
-          description: Paginated applications.
+          description: Paginated applications with review details.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/LoanPage' }
+              schema: { $ref: '#/components/schemas/LenderApplicationPage' }
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /lender/applications/{loanId}/decision:
+    parameters:
+      - { $ref: '#/components/parameters/LoanId' }
+    patch:
+      tags: [Lender]
+      operationId: decideLoan
+      summary: Approve (full or reduced amount) or reject an application (LENDER, ADMIN)
+      description: |
+        The deciding lender is the authenticated user. The loan must be `PENDING_LENDER_DECISION`
+        (otherwise `409 INVALID_STATE_TRANSITION`). It moves to `APPROVED` or `REJECTED` and is assigned to
+        the deciding lender, so it leaves the shared queue for other lenders. Approval is not disbursement.
+
+        - APPROVE: `approvedAmount` (whole INR, > 0) must not exceed the requested amount or
+          `LENDER_MAX_APPROVAL_AMOUNT` if configured (`422 APPROVED_AMOUNT_TOO_HIGH`).
+        - REJECT: `approvedAmount` is not allowed (400).
+        - `decisionNotes` is required.
+
+        One decision per loan: a unique index plus a version-checked status update make the first decision win;
+        repeated or concurrent attempts get `409 DECISION_ALREADY_RECORDED` (or `404` once the loan is assigned
+        to another lender).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoanDecisionRequest' }
+            examples:
+              approve: { value: { decision: APPROVE, approvedAmount: 75000, decisionNotes: Approved for a reduced starter amount } }
+              reject: { value: { decision: REJECT, decisionNotes: Insufficient repayment capacity } }
+      responses:
+        '200':
+          description: Decision recorded.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/LoanDecision' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
 
   /loans/{loanId}/repayments:
     parameters:
@@ -1177,27 +1259,55 @@ components:
       properties:
         id: { $ref: '#/components/schemas/ObjectId' }
         email: { type: string, format: email }
+        mobile: { type: [string, 'null'], description: 10-digit Indian mobile number }
         name: { type: string }
         role: { $ref: '#/components/schemas/Role' }
         status: { type: string, enum: [ACTIVE, DISABLED] }
         createdAt: { type: string, format: date-time }
-    RegisterRequest:
+    RegisterCommon:
       type: object
-      additionalProperties: false
       required: [email, password, name, role]
       properties:
         email: { type: string, format: email, maxLength: 254 }
-        password:
-          type: string
-          minLength: 10
-          maxLength: 128
-          format: password
-          description: At least one letter and one digit.
+        password: { type: string, minLength: 10, maxLength: 128, format: password, description: At least one letter and one digit. }
         name: { type: string, minLength: 1, maxLength: 120 }
-        role:
-          type: string
-          enum: [BORROWER, LENDER]
-          description: '`ADMIN` and `AUDITOR` accounts are provisioned by an operator, not self-registered.'
+        mobile: { type: string, description: '10 digits; +91/91 prefix, spaces and hyphens are stripped. Unique.' }
+        dateOfBirth: { type: string, format: date, description: Not in the future. }
+        consents:
+          type: object
+          additionalProperties: false
+          required: [privacyNotice, identityVerification]
+          properties:
+            privacyNotice: { type: boolean }
+            identityVerification: { type: boolean }
+        emailVerificationToken: { type: string, description: Ignored (OTP is handled by the frontend). }
+        mobileVerificationToken: { type: string, description: Ignored (OTP is handled by the frontend). }
+    RegisterRequest:
+      description: '`ADMIN` and `AUDITOR` cannot self-register. Unknown fields are rejected.'
+      oneOf:
+        - allOf:
+            - { $ref: '#/components/schemas/RegisterCommon' }
+            - { $ref: '#/components/schemas/BorrowerProfileInput' }
+            - type: object
+              required: [role, businessName, businessType, monthlyRevenue, monthlyBusinessExpenses, existingMonthlyEmi]
+              properties:
+                role: { type: string, const: BORROWER }
+        - allOf:
+            - { $ref: '#/components/schemas/RegisterCommon' }
+            - type: object
+              required: [role, institutionName]
+              properties:
+                role: { type: string, const: LENDER }
+                institutionName: { type: string, minLength: 2, maxLength: 160 }
+    LenderProfile:
+      type: object
+      required: [id, userId, institutionName]
+      properties:
+        id: { $ref: '#/components/schemas/ObjectId' }
+        userId: { $ref: '#/components/schemas/ObjectId' }
+        institutionName: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
     LoginRequest:
       type: object
       additionalProperties: false
@@ -1317,6 +1427,11 @@ components:
         requestedAmount: { type: integer, minimum: 1, maximum: 100000000, description: Whole INR. Must be within the product limits. }
         purpose: { type: string, minLength: 3, maxLength: 500 }
         tenureMonths: { type: integer, minimum: 1, maximum: 120, description: Must be within the product limits. }
+        cibilScore:
+          type: [integer, 'null']
+          minimum: 300
+          maximum: 900
+          description: Optional, borrower-provided, unverified. Not an ML feature. 0 and out-of-range values are rejected.
     Loan:
       type: object
       required: [id, loanNumber, borrowerId, requestedAmount, purpose, tenureMonths, applicationDate, status, monthlyIncome, existingMonthlyObligations, repaymentHistoryScore, incomeStability, cashFlowVariability, version]
@@ -1335,11 +1450,24 @@ components:
         tenureMonths: { type: integer }
         applicationDate: { type: string, format: date-time }
         status: { $ref: '#/components/schemas/LoanStatus' }
-        monthlyIncome: { type: integer, description: Snapshot of the borrower profile at submission. }
-        existingMonthlyObligations: { type: integer }
-        repaymentHistoryScore: { type: number, minimum: 0, maximum: 100 }
-        incomeStability: { type: number, minimum: 0, maximum: 100 }
-        cashFlowVariability: { type: number, minimum: 0, maximum: 100 }
+        monthlyIncome: { type: [integer, 'null'], description: 'ML input: estimated cash flow (revenue - expenses) at submission; null if not positive. Not verified income.' }
+        existingMonthlyObligations: { type: integer, description: 'ML input: existingMonthlyEmi at submission.' }
+        repaymentHistoryScore: { type: [number, 'null'], description: Only from backend repayment records; null when none exist. }
+        incomeStability: { type: [number, 'null'] }
+        cashFlowVariability: { type: [number, 'null'] }
+        financialSnapshot:
+          type: [object, 'null']
+          properties:
+            monthlyRevenue: { type: integer }
+            monthlyBusinessExpenses: { type: integer }
+            existingMonthlyEmi: { type: integer }
+            estimatedMonthlyCashFlow: { type: integer }
+        cibil: { $ref: '#/components/schemas/Cibil' }
+        assessmentStatus: { type: string, enum: [PENDING, COMPLETED, NEEDS_REVIEW, FAILED] }
+        assessmentMessage: { type: [string, 'null'] }
+        assessmentUpdatedAt: { type: [string, 'null'], format: date-time }
+        decision: { type: [string, 'null'], enum: [APPROVE, REJECT, null] }
+        approvedAmount: { type: [integer, 'null'] }
         riskAssessmentId: { oneOf: [{ $ref: '#/components/schemas/ObjectId' }, { type: 'null' }] }
         assignedLenderId: { oneOf: [{ $ref: '#/components/schemas/ObjectId' }, { type: 'null' }] }
         decisionId: { oneOf: [{ $ref: '#/components/schemas/ObjectId' }, { type: 'null' }] }
@@ -1358,30 +1486,56 @@ components:
         message: { type: string }
         requestId: { type: string }
 
-    EmploymentType:
+    Cibil:
+      type: object
+      required: [score, source, verificationStatus]
+      properties:
+        score: { type: [integer, 'null'], minimum: 300, maximum: 900 }
+        source: { type: string, enum: [BORROWER_PROVIDED, NOT_PROVIDED] }
+        verificationStatus: { type: string, enum: [UNVERIFIED, NOT_PROVIDED] }
+    BusinessType:
       type: string
-      enum: [SALARIED, SELF_EMPLOYED, SMALL_BUSINESS, MICRO_ENTERPRISE, STUDENT, OTHER]
+      enum: [PROPRIETORSHIP, PARTNERSHIP, PRIVATE_LIMITED, LLP, PUBLIC_LIMITED, OTHER]
     BorrowerProfileInput:
       type: object
-      additionalProperties: false
-      required: [monthlyIncome, existingMonthlyObligations, repaymentHistoryScore, incomeStability, cashFlowVariability, employmentOrBusinessType]
       properties:
-        monthlyIncome: { type: integer, minimum: 1, maximum: 100000000, description: Whole INR per month. }
-        existingMonthlyObligations: { type: integer, minimum: 0, maximum: 100000000, description: Whole INR per month. }
-        repaymentHistoryScore: { type: number, minimum: 0, maximum: 100 }
-        incomeStability: { type: number, minimum: 0, maximum: 100 }
-        cashFlowVariability: { type: number, minimum: 0, maximum: 100 }
-        employmentOrBusinessType: { $ref: '#/components/schemas/EmploymentType' }
+        businessName: { type: string, minLength: 2, maxLength: 120 }
+        businessType: { $ref: '#/components/schemas/BusinessType' }
+        yearsOperating: { type: [integer, 'null'], minimum: 0, maximum: 100 }
+        monthlyRevenue: { type: integer, minimum: 0, description: Whole INR per month. }
+        monthlyBusinessExpenses: { type: integer, minimum: 0, description: Whole INR per month. }
+        existingMonthlyEmi: { type: integer, minimum: 0, description: Whole INR per month. }
+        pan: { type: [string, 'null'], pattern: '^[A-Za-z]{5}[0-9]{4}[A-Za-z]$', description: Stored upper-case; never returned in full. }
+        gstin: { type: [string, 'null'], description: 15 characters; never returned in full (it embeds the PAN). }
+        udyamRegistrationNumber: { type: [string, 'null'], examples: [UDYAM-XX-00-0000000] }
+        addressLine1: { type: [string, 'null'], maxLength: 200 }
+        addressLine2: { type: [string, 'null'], maxLength: 200 }
+        city: { type: [string, 'null'], maxLength: 80 }
+        state: { type: [string, 'null'], maxLength: 80 }
+        postalCode: { type: [string, 'null'], pattern: '^[0-9]{6}$' }
     BorrowerProfile:
-      allOf:
-        - { $ref: '#/components/schemas/BorrowerProfileInput' }
-        - type: object
-          required: [id, userId, createdAt, updatedAt]
-          properties:
-            id: { $ref: '#/components/schemas/ObjectId' }
-            userId: { $ref: '#/components/schemas/ObjectId' }
-            createdAt: { type: string, format: date-time }
-            updatedAt: { type: string, format: date-time }
+      type: object
+      required: [id, userId, businessName, businessType, monthlyRevenue, monthlyBusinessExpenses, existingMonthlyEmi, estimatedMonthlyCashFlow]
+      properties:
+        id: { $ref: '#/components/schemas/ObjectId' }
+        userId: { $ref: '#/components/schemas/ObjectId' }
+        businessName: { type: string }
+        businessType: { $ref: '#/components/schemas/BusinessType' }
+        yearsOperating: { type: [integer, 'null'] }
+        monthlyRevenue: { type: integer }
+        monthlyBusinessExpenses: { type: integer }
+        existingMonthlyEmi: { type: integer }
+        estimatedMonthlyCashFlow: { type: integer, description: 'monthlyRevenue - monthlyBusinessExpenses (estimate).' }
+        panMasked: { type: [string, 'null'], examples: [XXXXXX234F] }
+        gstinMasked: { type: [string, 'null'], examples: [22XXXXXXX34F1Z5] }
+        udyamRegistrationNumber: { type: [string, 'null'] }
+        addressLine1: { type: [string, 'null'] }
+        addressLine2: { type: [string, 'null'] }
+        city: { type: [string, 'null'] }
+        state: { type: [string, 'null'] }
+        postalCode: { type: [string, 'null'] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
     BorrowerDashboard:
       type: object
       required: [profileComplete, totalApplications, pendingApplications, approvedApplications, rejectedApplications, activeLoans, totalRequestedAmount, applicationsByStatus, recentApplications]
@@ -1488,7 +1642,8 @@ components:
         modelType: { type: string, enum: [logistic_regression, random_forest] }
         inputFeatures:
           type: object
-          additionalProperties: { type: number }
+          description: Values sent to the model; null for imputed features.
+          additionalProperties: { type: [number, 'null'] }
         derivedFeatures:
           type: object
           description: debtToIncomeRatio, loanToAnnualIncomeRatio, installmentToIncomeRatio, projectedObligationRatio.
@@ -1512,11 +1667,30 @@ components:
                   value: { type: number }
                   contribution: { type: number }
                   direction: { type: string, enum: [INCREASES_RISK, DECREASES_RISK] }
+                  imputed: { type: boolean, description: True when value was filled by the imputer. }
             summary: { type: string, description: Plain-English text built from the factors above. }
         inputWarnings:
           type: array
           description: Present when an input lies outside the range seen in training, so the estimate is less reliable.
           items: { type: string }
+        trigger: { type: string, enum: [AUTOMATIC, MANUAL] }
+        featureSources:
+          type: object
+          description: Where each model input came from (ESTIMATED, PROFILE_SNAPSHOT, LOAN_APPLICATION, NOT_AVAILABLE).
+          additionalProperties: { type: string }
+        imputedFeatures:
+          type: array
+          description: Inputs sent as null and filled by the model pipeline's training-split median imputer.
+          items:
+            type: object
+            properties:
+              feature: { type: string }
+              label: { type: string }
+              imputedValue: { type: number }
+              source: { type: string }
+        dataQualityWarnings: { type: array, items: { type: string } }
+        cibil: { $ref: '#/components/schemas/Cibil' }
+        recommendation: { $ref: '#/components/schemas/Recommendation' }
         disclaimer: { type: string }
         assessedAt: { type: string, format: date-time }
     RiskAssessmentResult:
@@ -1526,21 +1700,96 @@ components:
           required: [loanStatus]
           properties:
             loanStatus: { $ref: '#/components/schemas/LoanStatus' }
-    LoanDecisionRequest:
+    Recommendation:
       type: object
-      required: [decision]
+      description: HACKATHON_DEMO_POLICY affordability estimate (not a banking rule). Advisory only.
       properties:
-        decision: { type: string, enum: [approve, reject] }
-        reason: { type: string, maxLength: 1000 }
-        tranches:
+        amount: { type: [integer, 'null'], description: At most the requested amount; null means manual review. }
+        manualReviewRequired: { type: boolean }
+        policy: { type: string, examples: [HACKATHON_DEMO_POLICY] }
+        policyVersion: { type: string }
+        reason: { type: string }
+    RiskSummary:
+      type: object
+      properties:
+        id: { $ref: '#/components/schemas/ObjectId' }
+        defaultProbability: { type: number }
+        riskCategory: { type: string, enum: [LOW, MEDIUM, HIGH] }
+        modelVersion: { type: string }
+        modelType: { type: string }
+        imputedFeatures: { type: array, items: { type: string } }
+        recommendation: { $ref: '#/components/schemas/Recommendation' }
+        assessedAt: { type: string, format: date-time }
+    LenderApplication:
+      allOf:
+        - { $ref: '#/components/schemas/Loan' }
+        - type: object
+          properties:
+            review:
+              type: object
+              properties:
+                borrower:
+                  type: object
+                  properties:
+                    name: { type: [string, 'null'] }
+                    businessName: { type: [string, 'null'] }
+                    businessType: { type: [string, 'null'] }
+                    yearsOperating: { type: [integer, 'null'] }
+                    city: { type: [string, 'null'] }
+                    state: { type: [string, 'null'] }
+                    panMasked: { type: [string, 'null'] }
+                financials:
+                  type: [object, 'null']
+                  description: Financial snapshot at submission.
+                cibil: { $ref: '#/components/schemas/Cibil' }
+                assessment:
+                  type: object
+                  properties:
+                    status: { type: string, enum: [PENDING, COMPLETED, NEEDS_REVIEW, FAILED] }
+                    message: { type: [string, 'null'] }
+                risk:
+                  type: [object, 'null']
+                  description: defaultProbability, riskCategory, thresholds, modelVersion, modelType, topFactors, summary, imputedFeatures, dataQualityWarnings, inputWarnings, assessedAt.
+                recommendation:
+                  oneOf: [{ $ref: '#/components/schemas/Recommendation' }, { type: 'null' }]
+    LenderApplicationPage:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        data:
           type: array
-          description: Tranche plan, used when approving.
-          items:
-            type: object
-            required: [amount]
-            properties:
-              amount: { type: number, exclusiveMinimum: 0 }
-              condition: { type: string }
+          items: { $ref: '#/components/schemas/LenderApplication' }
+        meta: { $ref: '#/components/schemas/PageMeta' }
+        message: { type: string }
+        requestId: { type: string }
+    LoanDecisionRequest:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [decision, approvedAmount, decisionNotes]
+          properties:
+            decision: { type: string, const: APPROVE }
+            approvedAmount: { type: integer, minimum: 1, description: At most the requested amount. }
+            decisionNotes: { type: string, minLength: 3, maxLength: 1000 }
+        - type: object
+          additionalProperties: false
+          required: [decision, decisionNotes]
+          properties:
+            decision: { type: string, const: REJECT }
+            decisionNotes: { type: string, minLength: 3, maxLength: 1000 }
+    LoanDecision:
+      type: object
+      properties:
+        decisionId: { $ref: '#/components/schemas/ObjectId' }
+        loanId: { $ref: '#/components/schemas/ObjectId' }
+        status: { type: string, enum: [APPROVED, REJECTED] }
+        decision: { type: string, enum: [APPROVE, REJECT] }
+        approvedAmount: { type: [integer, 'null'] }
+        decisionNotes: { type: string }
+        riskAssessmentId: { oneOf: [{ $ref: '#/components/schemas/ObjectId' }, { type: 'null' }] }
+        decidedBy: { $ref: '#/components/schemas/ObjectId' }
+        decidedAt: { type: string, format: date-time }
     Tranche:
       type: object
       properties:

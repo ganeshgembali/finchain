@@ -26,9 +26,13 @@ class PredictRequest(BaseModel):
     existingMonthlyObligations: Annotated[float, Field(strict=True, allow_inf_nan=False, ge=0, le=OBLIGATIONS_MAX)]
     requestedAmount: Annotated[float, Field(strict=True, allow_inf_nan=False, ge=AMOUNT_RANGE[0], le=AMOUNT_RANGE[1])]
     tenureMonths: Annotated[int, Field(strict=True, ge=TENURE_RANGE[0], le=TENURE_RANGE[1])]
-    repaymentHistoryScore: Score
-    incomeStability: Score
-    cashFlowVariability: Score
+    # These three may be null when the caller has no real observations (e.g. a first-time
+    # borrower with no repayment records). The key must still be sent. Null values are filled
+    # by the pipeline's SimpleImputer, which was fitted on the training split (median), and
+    # each filled feature is listed in `imputedFeatures` in the response.
+    repaymentHistoryScore: Score | None
+    incomeStability: Score | None
+    cashFlowVariability: Score | None
 
     @model_validator(mode="after")
     def _obligations_plausible(self) -> "PredictRequest":
@@ -48,6 +52,14 @@ class Factor(BaseModel):
     value: float
     contribution: float = Field(description="SHAP value in the unit given by explanation.contributionUnit")
     direction: Literal["INCREASES_RISK", "DECREASES_RISK"]
+    imputed: bool = Field(default=False, description="True when `value` was filled by the imputer")
+
+
+class ImputedFeature(BaseModel):
+    feature: str
+    label: str
+    imputedValue: float
+    source: str
 
 
 class Explanation(BaseModel):
@@ -69,8 +81,9 @@ class Assessment(BaseModel):
 
 class PredictResponse(BaseModel):
     assessment: Assessment
-    inputFeatures: dict[str, float]
+    inputFeatures: dict[str, float | None]
     derivedFeatures: dict[str, float]
+    imputedFeatures: list[ImputedFeature]
     explanation: Explanation
     inputWarnings: list[str]
     disclaimer: str

@@ -52,7 +52,7 @@ def test_predict_returns_probability_category_and_explanation(client):
     body = r.json()
     assert body["success"] is True and body["message"]
     d = body["data"]
-    assert set(d) == {"assessment", "inputFeatures", "derivedFeatures", "explanation", "inputWarnings", "disclaimer"}
+    assert set(d) == {"assessment", "inputFeatures", "derivedFeatures", "imputedFeatures", "explanation", "inputWarnings", "disclaimer"}
     assert d["assessment"]["riskCategory"] in {"LOW", "MEDIUM", "HIGH"}
     assert 0 <= d["assessment"]["defaultProbability"] <= 1
     assert d["explanation"]["topFactors"] and d["explanation"]["summary"]
@@ -212,3 +212,58 @@ def test_settings_validation():
         Settings(_env_file=None, ML_SERVICE_TOKEN=TOKEN, RISK_MEDIUM_THRESHOLD=0.5, RISK_HIGH_THRESHOLD=0.4)
     s = Settings(_env_file=None, ML_SERVICE_TOKEN=TOKEN)
     assert (s.ML_SERVICE_PORT, s.RISK_MEDIUM_THRESHOLD, s.RISK_HIGH_THRESHOLD) == (8001, 0.15, 0.40)
+
+
+# ---------- missing features (first-time borrowers) ----------
+NO_HISTORY = {**SAMPLE, "repaymentHistoryScore": None, "incomeStability": None, "cashFlowVariability": None}
+
+
+def test_null_history_features_are_imputed_with_training_medians(client, selected_bundle):
+    r = post(client, NO_HISTORY)
+    assert r.status_code == 200, r.text
+    d = r.json()["data"]
+    imputer = selected_bundle.pipeline.named_steps["prep"].named_steps["impute"]
+    medians = dict(zip(imputer.feature_names_in_, imputer.statistics_))
+    got = {f["feature"]: f for f in d["imputedFeatures"]}
+    assert set(got) == {"repaymentHistoryScore", "incomeStability", "cashFlowVariability"}
+    for name, f in got.items():
+        assert f["imputedValue"] == pytest.approx(float(medians[name]))
+        assert "training split" in f["source"]
+    # Missing inputs are reported as null (never NaN in JSON) and not as range warnings.
+    assert d["inputFeatures"]["repaymentHistoryScore"] is None
+    assert d["inputFeatures"]["monthlyIncome"] == SAMPLE["monthlyIncome"]
+    assert not any("Repayment history" in w for w in d["inputWarnings"])
+    assert "NaN" not in r.text
+
+
+def test_imputed_prediction_equals_prediction_with_median_values(client, selected_bundle):
+    imputer = selected_bundle.pipeline.named_steps["prep"].named_steps["impute"]
+    medians = dict(zip(imputer.feature_names_in_, imputer.statistics_))
+    filled = {**NO_HISTORY, **{f: float(medians[f]) for f in ("repaymentHistoryScore", "incomeStability", "cashFlowVariability")}}
+    p_null = post(client, NO_HISTORY).json()["data"]["assessment"]["defaultProbability"]
+    p_filled = post(client, filled).json()["data"]["assessment"]["defaultProbability"]
+    assert p_null == pytest.approx(p_filled, abs=1e-12)
+
+
+def test_imputed_factors_are_flagged_and_use_the_imputed_value(client):
+    d = post(client, NO_HISTORY).json()["data"]
+    imputed = {f["feature"]: f["imputedValue"] for f in d["imputedFeatures"]}
+    for factor in d["explanation"]["topFactors"]:
+        assert factor["imputed"] == (factor["feature"] in imputed)
+        if factor["imputed"]:
+            assert factor["value"] == pytest.approx(imputed[factor["feature"]])
+    assert all(f["imputed"] is False for f in post(client, SAMPLE).json()["data"]["explanation"]["topFactors"])
+    assert post(client, SAMPLE).json()["data"]["imputedFeatures"] == []
+
+
+def test_core_features_cannot_be_null_and_keys_are_still_required(client):
+    for field in ("monthlyIncome", "existingMonthlyObligations", "requestedAmount", "tenureMonths"):
+        assert post(client, {**NO_HISTORY, field: None}).status_code == 400, field
+    body = {k: v for k, v in NO_HISTORY.items() if k != "incomeStability"}
+    assert post(client, body).status_code == 400
+
+
+def test_rf_explainer_handles_imputed_rows(rf_bundle):
+    d = post(service_client(rf_bundle), NO_HISTORY).json()["data"]
+    assert d["explanation"]["method"] == "SHAP TreeExplainer"
+    assert len(d["imputedFeatures"]) == 3
