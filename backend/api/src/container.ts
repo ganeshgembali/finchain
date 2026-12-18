@@ -19,6 +19,12 @@ import type { MlClient } from './integrations/ml/ml.types.js';
 import { MongoRiskAssessmentRepository } from './modules/risk/repository/riskAssessment.mongo.repository.js';
 import { createRiskService } from './modules/risk/service/risk.service.js';
 import type { RiskAssessmentRepository } from './modules/risk/types/risk.types.js';
+import { MongoLoanDecisionRepository } from './modules/decisions/repository/loanDecision.mongo.repository.js';
+import { createDecisionService } from './modules/decisions/service/decision.service.js';
+import type { LoanDecisionRepository } from './modules/decisions/types/decision.types.js';
+import { MongoLenderProfileRepository } from './modules/lenders/repository/lenderProfile.mongo.repository.js';
+import type { LenderProfileRepository } from './modules/lenders/types/lender.types.js';
+import { createLoanSubmissionService } from './modules/loans/service/loanSubmission.service.js';
 import { createLenderService } from './modules/lenders/service/lender.service.js';
 import { MongoLoanProductRepository } from './modules/loanProducts/repository/loanProduct.mongo.repository.js';
 import { createLoanProductService } from './modules/loanProducts/service/loanProduct.service.js';
@@ -37,6 +43,8 @@ export interface Repositories {
   loanProducts: LoanProductRepository;
   loans: LoanRepository;
   riskAssessments: RiskAssessmentRepository;
+  lenderProfiles: LenderProfileRepository;
+  loanDecisions: LoanDecisionRepository;
 }
 
 export const createMongoRepositories = (): Repositories => ({
@@ -47,6 +55,8 @@ export const createMongoRepositories = (): Repositories => ({
   loanProducts: new MongoLoanProductRepository(),
   loans: new MongoLoanRepository(),
   riskAssessments: new MongoRiskAssessmentRepository(),
+  lenderProfiles: new MongoLenderProfileRepository(),
+  loanDecisions: new MongoLoanDecisionRepository(),
 });
 
 export function createContainer(opts: {
@@ -75,6 +85,8 @@ export function createContainer(opts: {
     tokens,
     hasher: opts.hasher ?? argon2idHasher,
     identity,
+    borrowerProfiles: repositories.borrowerProfiles,
+    lenderProfiles: repositories.lenderProfiles,
     logger,
   });
   const authenticate = createAuthenticate(tokens, repositories.users);
@@ -87,7 +99,18 @@ export function createContainer(opts: {
     profiles: repositories.borrowerProfiles,
   });
   const borrowerDashboard = createBorrowerDashboardService(loans, repositories.borrowerProfiles);
-  const lenders = createLenderService(loans);
+  const lenders = createLenderService({
+    loans,
+    users: repositories.users,
+    profiles: repositories.borrowerProfiles,
+    risk: repositories.riskAssessments,
+  });
+  const decisions = createDecisionService({
+    decisions: repositories.loanDecisions,
+    loans,
+    maxApprovalAmount: config.LENDER_MAX_APPROVAL_AMOUNT,
+    logger,
+  });
 
   const mlClient: MlClient | undefined =
     opts.mlClient ??
@@ -99,7 +122,14 @@ export function createContainer(opts: {
           logger,
         })
       : undefined);
-  const risk = createRiskService({ risk: repositories.riskAssessments, loans, ml: mlClient, logger });
+  const risk = createRiskService({
+    risk: repositories.riskAssessments,
+    loans,
+    ml: mlClient,
+    recommendation: config,
+    logger,
+  });
+  const loanSubmission = createLoanSubmissionService(loans, risk);
 
   return {
     config,
@@ -115,6 +145,8 @@ export function createContainer(opts: {
     loans,
     lenders,
     risk,
+    decisions,
+    loanSubmission,
   };
 }
 

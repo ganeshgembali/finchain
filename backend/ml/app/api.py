@@ -51,7 +51,7 @@ def create_app(settings: Settings | None = None, service: PredictionService | No
 
     app = FastAPI(
         title="UDYAMFLOW ML risk service",
-        version="1.0.0",
+        version="1.1.0",
         description="Internal service. Called only by the Express API, never by browsers.",
         docs_url=None,  # no public Swagger UI on an internal service
         redoc_url=None,

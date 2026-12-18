@@ -1,5 +1,12 @@
 import { Types } from 'mongoose';
-import type { BorrowerFinancials, BorrowerProfile, BorrowerProfileRepository } from '../../src/modules/borrowers/types/borrower.types.js';
+import type {
+  BorrowerBusinessDetails,
+  BorrowerProfile,
+  BorrowerProfileInput,
+  BorrowerProfileRepository,
+} from '../../src/modules/borrowers/types/borrower.types.js';
+import type { LoanDecision, LoanDecisionRepository, NewLoanDecision } from '../../src/modules/decisions/types/decision.types.js';
+import type { LenderProfile, LenderProfileRepository } from '../../src/modules/lenders/types/lender.types.js';
 import type { LoanProduct, LoanProductFields, LoanProductPatch, LoanProductRepository, ProductStatus } from '../../src/modules/loanProducts/types/loanProduct.types.js';
 import {
   LENDER_OPEN_STATUSES,
@@ -11,6 +18,7 @@ import {
   type LoanSummary,
   type NewLoanApplication,
   type TransitionExtras,
+  type AssessmentStatus,
 } from '../../src/modules/loans/types/loan.types.js';
 import type { NewRiskAssessment, RiskAssessment, RiskAssessmentRepository } from '../../src/modules/risk/types/risk.types.js';
 import type { Page, PageRequest } from '../../src/shared/pagination.js';
@@ -38,11 +46,15 @@ export class MemoryUserRepository implements UserRepository {
   async create(data: NewUser): Promise<User> {
     const email = data.email.toLowerCase();
     if ([...this.rows.values()].some((u) => u.email === email)) throw new DuplicateKeyError('email');
+    if (data.mobile && [...this.rows.values()].some((u) => u.mobile === data.mobile)) throw new DuplicateKeyError('mobile');
     const now = new Date();
     const user: User = {
       id: new Types.ObjectId().toHexString(),
       ...data,
       email,
+      mobile: data.mobile ?? null,
+      dateOfBirth: data.dateOfBirth ?? null,
+      consents: data.consents ?? null,
       status: 'ACTIVE',
       failedLoginAttempts: 0,
       lockUntil: null,
@@ -57,6 +69,12 @@ export class MemoryUserRepository implements UserRepository {
   async findById(id: string) {
     const u = this.rows.get(id);
     return u ? { ...u } : null;
+  }
+  async findManyByIds(ids: string[]) {
+    return ids.map((i) => this.rows.get(i)).filter((u): u is User => !!u).map((u) => ({ ...u }));
+  }
+  async deleteById(id: string) {
+    this.rows.delete(id);
   }
   async findByEmail(email: string) {
     const u = [...this.rows.values()].find((x) => x.email === email.toLowerCase());
@@ -136,14 +154,80 @@ export class MemoryBorrowerProfileRepository implements BorrowerProfileRepositor
     const p = this.rows.get(userId);
     return p ? { ...p } : null;
   }
-  async upsert(userId: string, data: BorrowerFinancials) {
-    const existing = this.rows.get(userId);
+  /** Set to make the next create() fail (tests compensating cleanup in registration). */
+  failNextCreate = false;
+  async create(userId: string, data: BorrowerProfileInput) {
+    if (this.failNextCreate) {
+      this.failNextCreate = false;
+      throw new Error('simulated profile write failure');
+    }
+    if (this.rows.has(userId)) throw new DuplicateKeyError('userId');
     const now = new Date();
-    const profile: BorrowerProfile = existing
-      ? { ...existing, ...data, updatedAt: now }
-      : { id: new Types.ObjectId().toHexString(), userId, ...data, createdAt: now, updatedAt: now };
+    const profile: BorrowerProfile = {
+      id: new Types.ObjectId().toHexString(),
+      userId,
+      yearsOperating: null,
+      pan: null,
+      gstin: null,
+      udyamRegistrationNumber: null,
+      addressLine1: null,
+      addressLine2: null,
+      city: null,
+      state: null,
+      postalCode: null,
+      ...data,
+      createdAt: now,
+      updatedAt: now,
+    };
     this.rows.set(userId, profile);
-    return { profile: { ...profile }, created: !existing };
+    return { ...profile };
+  }
+  async findManyByUserIds(userIds: string[]) {
+    return userIds.map((i) => this.rows.get(i)).filter((p): p is BorrowerProfile => !!p).map((p) => ({ ...p }));
+  }
+  async update(userId: string, patch: Partial<BorrowerBusinessDetails>) {
+    const p = this.rows.get(userId);
+    if (!p) return null;
+    Object.assign(p, patch, { updatedAt: new Date() });
+    return { ...p };
+  }
+  async deleteByUserId(userId: string) {
+    this.rows.delete(userId);
+  }
+}
+
+export class MemoryLenderProfileRepository implements LenderProfileRepository {
+  readonly rows = new Map<string, LenderProfile>();
+  async create(userId: string, data: { institutionName: string }) {
+    if (this.rows.has(userId)) throw new DuplicateKeyError('userId');
+    const now = new Date();
+    const p: LenderProfile = { id: new Types.ObjectId().toHexString(), userId, ...data, createdAt: now, updatedAt: now };
+    this.rows.set(userId, p);
+    return { ...p };
+  }
+  async findByUserId(userId: string) {
+    const p = this.rows.get(userId);
+    return p ? { ...p } : null;
+  }
+  async deleteByUserId(userId: string) {
+    this.rows.delete(userId);
+  }
+}
+
+export class MemoryLoanDecisionRepository implements LoanDecisionRepository {
+  readonly rows = new Map<string, LoanDecision>();
+  async create(data: NewLoanDecision) {
+    if ([...this.rows.values()].some((d) => d.loanId === data.loanId)) throw new DuplicateKeyError('loanId');
+    const d: LoanDecision = { id: new Types.ObjectId().toHexString(), ...data };
+    this.rows.set(d.id, d);
+    return { ...d };
+  }
+  async findByLoanId(loanId: string) {
+    const d = [...this.rows.values()].find((x) => x.loanId === loanId);
+    return d ? { ...d } : null;
+  }
+  async deleteById(id: string) {
+    this.rows.delete(id);
   }
 }
 
@@ -189,9 +273,15 @@ export class MemoryLoanRepository implements LoanRepository {
       id: new Types.ObjectId().toHexString(),
       ...data,
       applicationDate: now,
+      financialSnapshot: data.financialSnapshot ?? null,
+      assessmentStatus: 'PENDING',
+      assessmentMessage: null,
+      assessmentUpdatedAt: null,
       riskAssessmentId: null,
       assignedLenderId: null,
       decisionId: null,
+      decision: null,
+      approvedAmount: null,
       version: 0,
       createdAt: now,
       updatedAt: now,
@@ -241,8 +331,14 @@ export class MemoryLoanRepository implements LoanRepository {
     const l = this.rows.get(id);
     if (!l || l.status !== from) return null;
     if (expectedVersion !== undefined && l.version !== expectedVersion) return null;
-    Object.assign(l, { status: to, version: l.version + 1, updatedAt: new Date() }, extras);
+    const defined = Object.fromEntries(Object.entries(extras).filter(([, v]) => v !== undefined));
+    Object.assign(l, { status: to, version: l.version + 1, updatedAt: new Date() }, defined);
+    if (extras.assessmentStatus) l.assessmentUpdatedAt = new Date();
     return { ...l };
+  }
+  async setAssessment(id: string, status: AssessmentStatus, message: string | null) {
+    const l = this.rows.get(id);
+    if (l) Object.assign(l, { assessmentStatus: status, assessmentMessage: message, assessmentUpdatedAt: new Date() });
   }
   async updateIfVersion(id: string, expectedVersion: number, patch: { purpose?: string }) {
     const l = this.rows.get(id);
@@ -264,6 +360,14 @@ export class MemoryRiskAssessmentRepository implements RiskAssessmentRepository 
     list.sort((a, b) => b.assessedAt.getTime() - a.assessedAt.getTime());
     return list[0] ? { ...list[0] } : null;
   }
+  async findLatestByLoanIds(loanIds: string[]) {
+    const out = new Map<string, RiskAssessment>();
+    for (const id of loanIds) {
+      const r = await this.findLatestByLoanId(id);
+      if (r) out.set(id, r);
+    }
+    return out;
+  }
   async deleteById(id: string) {
     this.rows.delete(id);
   }
@@ -278,6 +382,8 @@ export function createMemoryRepositories() {
     loanProducts: new MemoryLoanProductRepository(),
     loans: new MemoryLoanRepository(),
     riskAssessments: new MemoryRiskAssessmentRepository(),
+    lenderProfiles: new MemoryLenderProfileRepository(),
+    loanDecisions: new MemoryLoanDecisionRepository(),
   };
   return repos satisfies Repositories;
 }

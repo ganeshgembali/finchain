@@ -3,7 +3,12 @@ import { DuplicateKeyError, isMongoDuplicateKey } from '../../../shared/errors.j
 import { skipFor, type PageRequest } from '../../../shared/pagination.js';
 import { LoanApplicationModel } from '../model/loanApplication.model.js';
 import {
+  cibilFrom,
   LENDER_OPEN_STATUSES,
+  type AssessmentStatus,
+  type CibilSnapshot,
+  type Decision,
+  type FinancialSnapshot,
   type LoanApplication,
   type LoanFilter,
   type LoanRepository,
@@ -24,14 +29,21 @@ interface Row {
   tenureMonths: number;
   applicationDate: Date;
   status: LoanStatus;
-  monthlyIncome: number;
+  monthlyIncome?: number | null;
   existingMonthlyObligations: number;
-  repaymentHistoryScore: number;
-  incomeStability: number;
-  cashFlowVariability: number;
+  repaymentHistoryScore?: number | null;
+  incomeStability?: number | null;
+  cashFlowVariability?: number | null;
+  financialSnapshot?: FinancialSnapshot | null;
+  cibil?: CibilSnapshot | null;
+  assessmentStatus?: AssessmentStatus;
+  assessmentMessage?: string | null;
+  assessmentUpdatedAt?: Date | null;
   riskAssessmentId?: Types.ObjectId | null;
   assignedLenderId?: Types.ObjectId | null;
   decisionId?: Types.ObjectId | null;
+  decision?: Decision | null;
+  approvedAmount?: number | null;
   __v?: number;
   createdAt: Date;
   updatedAt: Date;
@@ -49,14 +61,31 @@ export const toLoan = (r: Row): LoanApplication => ({
   tenureMonths: r.tenureMonths,
   applicationDate: r.applicationDate,
   status: r.status,
-  monthlyIncome: r.monthlyIncome,
+  monthlyIncome: r.monthlyIncome ?? null,
   existingMonthlyObligations: r.existingMonthlyObligations,
-  repaymentHistoryScore: r.repaymentHistoryScore,
-  incomeStability: r.incomeStability,
-  cashFlowVariability: r.cashFlowVariability,
+  repaymentHistoryScore: r.repaymentHistoryScore ?? null,
+  incomeStability: r.incomeStability ?? null,
+  cashFlowVariability: r.cashFlowVariability ?? null,
+  financialSnapshot: r.financialSnapshot
+    ? {
+        monthlyRevenue: r.financialSnapshot.monthlyRevenue,
+        monthlyBusinessExpenses: r.financialSnapshot.monthlyBusinessExpenses,
+        existingMonthlyEmi: r.financialSnapshot.existingMonthlyEmi,
+        estimatedMonthlyCashFlow: r.financialSnapshot.estimatedMonthlyCashFlow,
+      }
+    : null,
+  cibil: r.cibil
+    ? { score: r.cibil.score ?? null, source: r.cibil.source, verificationStatus: r.cibil.verificationStatus }
+    : cibilFrom(null),
+  // Documents created before assessment tracking existed: COMPLETED if a risk record exists.
+  assessmentStatus: r.assessmentStatus ?? (r.riskAssessmentId ? 'COMPLETED' : 'PENDING'),
+  assessmentMessage: r.assessmentMessage ?? null,
+  assessmentUpdatedAt: r.assessmentUpdatedAt ?? null,
   riskAssessmentId: idOrNull(r.riskAssessmentId),
   assignedLenderId: idOrNull(r.assignedLenderId),
   decisionId: idOrNull(r.decisionId),
+  decision: r.decision ?? null,
+  approvedAmount: r.approvedAmount ?? null,
   version: r.__v ?? 0,
   createdAt: r.createdAt,
   updatedAt: r.updatedAt,
@@ -150,13 +179,27 @@ export class MongoLoanRepository implements LoanRepository {
     const filter: QueryFilter<Row> = { _id: oid(id), status: from };
     if (expectedVersion !== undefined) filter.__v = expectedVersion;
     const set: Record<string, unknown> = { status: to, updatedAt: new Date() };
-    for (const [k, v] of Object.entries(extras)) if (v) set[k] = oid(v);
+    const ID_FIELDS = new Set(['riskAssessmentId', 'assignedLenderId', 'decisionId']);
+    for (const [k, v] of Object.entries(extras)) {
+      if (v === undefined) continue;
+      set[k] = ID_FIELDS.has(k) && typeof v === 'string' ? oid(v) : v;
+    }
+    if (extras.assessmentStatus) set.assessmentUpdatedAt = new Date();
     const r = await LoanApplicationModel.findOneAndUpdate(
       filter,
       { $set: set, $inc: { __v: 1 } },
       { returnDocument: 'after', runValidators: true },
     ).lean<Row>();
     return r ? toLoan(r) : null;
+  }
+
+  async setAssessment(id: string, status: AssessmentStatus, message: string | null): Promise<void> {
+    if (!Types.ObjectId.isValid(id)) return;
+    await LoanApplicationModel.updateOne(
+      { _id: oid(id) },
+      { $set: { assessmentStatus: status, assessmentMessage: message, assessmentUpdatedAt: new Date() } },
+      { runValidators: true },
+    );
   }
 
   async updateIfVersion(id: string, expectedVersion: number, patch: { purpose?: string }) {

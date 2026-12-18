@@ -1,79 +1,183 @@
 import type { Logger } from 'pino';
-import type { MlClient, MlFeatures } from '../../../integrations/ml/ml.types.js';
+import type { MlClient } from '../../../integrations/ml/ml.types.js';
 import { AppError } from '../../../shared/errors.js';
 import type { Actor, LoanService } from '../../loans/service/loan.service.js';
+import type { AssessmentStatus, LoanDto, LoanStatus } from '../../loans/types/loan.types.js';
 import { assertTransition } from '../../loans/types/loanStateMachine.js';
-import { toRiskDto, type RiskAssessmentRepository } from '../types/risk.types.js';
+import {
+  toRiskDto,
+  type AssessmentTrigger,
+  type RiskAssessmentDto,
+  type RiskAssessmentRepository,
+} from '../types/risk.types.js';
+import { prepareFeatures } from './featurePreparation.js';
+import { recommendAmount, type RecommendationConfig } from './recommendation.js';
 
 export interface RiskServiceDeps {
   risk: RiskAssessmentRepository;
   loans: LoanService;
   /** Undefined when ML_SERVICE_TOKEN is not configured. */
   ml?: MlClient | undefined;
+  recommendation: RecommendationConfig;
   logger: Logger;
 }
 
-export function createRiskService({ risk, loans, ml, logger }: RiskServiceDeps) {
+export interface AssessmentOutcome {
+  loanId: string;
+  assessmentStatus: AssessmentStatus;
+  assessmentMessage: string | null;
+  loanStatus: LoanStatus;
+  risk: RiskAssessmentDto | null;
+}
+
+/** Compact view returned with POST /loans and in lender lists. */
+export const riskSummary = (r: RiskAssessmentDto) => ({
+  id: r.id,
+  defaultProbability: r.defaultProbability,
+  riskCategory: r.riskCategory,
+  modelVersion: r.modelVersion,
+  modelType: r.modelType,
+  imputedFeatures: r.imputedFeatures.map((f) => f.feature),
+  recommendation: r.recommendation,
+  assessedAt: r.assessedAt,
+});
+
+export function createRiskService({ risk, loans, ml, recommendation, logger }: RiskServiceDeps) {
+  /** The model cannot score this application: send it to a lender for manual review. */
+  async function routeToManualReview(loan: LoanDto, message: string): Promise<AssessmentOutcome> {
+    const updated = await loans.changeStatus(loan.id, 'PENDING_LENDER_DECISION', {
+      extras: { assessmentStatus: 'NEEDS_REVIEW', assessmentMessage: message },
+      expectedVersion: loan.version,
+    });
+    logger.info({ loanId: loan.id }, 'Loan routed to manual review');
+    return { loanId: loan.id, assessmentStatus: 'NEEDS_REVIEW', assessmentMessage: message, loanStatus: updated.status, risk: null };
+  }
+
+  async function assessLoan(
+    actor: Actor,
+    loanId: string,
+    opts: { trigger: AssessmentTrigger; requestId?: string | undefined },
+  ): Promise<AssessmentOutcome> {
+    const loan = await loans.getForActor(actor, loanId); // 404 when the caller cannot see it
+    assertTransition(loan.status, 'ASSESSED'); // 409 unless the loan is SUBMITTED
+
+    const prep = prepareFeatures(loan);
+    if (!prep.ok) return routeToManualReview(loan, `${prep.code}: ${prep.message}`);
+
+    if (!ml) {
+      const message = 'ML_NOT_CONFIGURED: the risk assessment service is not configured on this server';
+      await loans.setAssessment(loan.id, 'FAILED', message);
+      throw new AppError(503, 'ML_NOT_CONFIGURED', 'The risk assessment service is not configured on this server');
+    }
+
+    let prediction;
+    try {
+      prediction = await ml.predict(prep.features, opts.requestId ? { requestId: opts.requestId } : {});
+    } catch (err) {
+      if (err instanceof AppError && err.code === 'ML_INPUT_REJECTED') {
+        return routeToManualReview(loan, `ML_INPUT_REJECTED: ${err.message}`);
+      }
+      const code = err instanceof AppError ? err.code : 'ML_ERROR';
+      await loans.setAssessment(loan.id, 'FAILED', `${code}: ${err instanceof Error ? err.message : 'assessment failed'}`);
+      throw err;
+    }
+
+    const snap = loan.financialSnapshot!; // guaranteed by prepareFeatures
+    const record = await risk.create({
+      loanId: loan.id,
+      assessedBy: actor.userId,
+      trigger: opts.trigger,
+      defaultProbability: prediction.assessment.defaultProbability,
+      riskCategory: prediction.assessment.riskCategory,
+      thresholds: prediction.assessment.thresholds,
+      modelVersion: prediction.assessment.modelVersion,
+      modelType: prediction.assessment.modelType,
+      inputFeatures: prediction.inputFeatures,
+      derivedFeatures: prediction.derivedFeatures,
+      featureSources: prep.sources,
+      imputedFeatures: prediction.imputedFeatures,
+      explanation: prediction.explanation,
+      inputWarnings: prediction.inputWarnings,
+      dataQualityWarnings: prep.warnings,
+      cibil: loan.cibil,
+      recommendation: recommendAmount(
+        {
+          requestedAmount: loan.requestedAmount,
+          tenureMonths: loan.tenureMonths,
+          estimatedMonthlyCashFlow: snap.estimatedMonthlyCashFlow,
+          existingMonthlyEmi: snap.existingMonthlyEmi,
+          riskCategory: prediction.assessment.riskCategory,
+        },
+        recommendation,
+      ),
+      disclaimer: prediction.disclaimer,
+      assessedAt: new Date(),
+    });
+
+    try {
+      // expectedVersion makes a concurrent assessment of the same loan lose with a 409.
+      await loans.changeStatus(loan.id, 'ASSESSED', {
+        extras: { riskAssessmentId: record.id, assessmentStatus: 'COMPLETED', assessmentMessage: null },
+        expectedVersion: loan.version,
+      });
+    } catch (err) {
+      await risk.deleteById(record.id).catch((e) => logger.error({ err: e }, 'Could not remove orphan assessment'));
+      throw err;
+    }
+    const updated = await loans.changeStatus(loan.id, 'PENDING_LENDER_DECISION');
+    logger.info({ loanId: loan.id, category: record.riskCategory, modelVersion: record.modelVersion, trigger: opts.trigger }, 'Loan assessed');
+    return {
+      loanId: loan.id,
+      assessmentStatus: 'COMPLETED',
+      assessmentMessage: null,
+      loanStatus: updated.status,
+      risk: toRiskDto(record),
+    };
+  }
+
   return {
     /**
-     * Runs the ML model on the loan's stored inputs, saves the result and moves the loan
-     * SUBMITTED -> ASSESSED -> PENDING_LENDER_DECISION. The model never approves or rejects:
-     * the lender decides in a later step.
+     * Manual (re)assessment by a lender/admin, e.g. after the ML service was down.
+     * Errors propagate (503 ML_UNAVAILABLE, 409 if not SUBMITTED, ...).
      */
-    async assess(actor: Actor, loanId: string, requestId?: string) {
-      const loan = await loans.getForActor(actor, loanId); // 404 when the caller cannot see it
-      assertTransition(loan.status, 'ASSESSED'); // 409 unless the loan is SUBMITTED
-      if (!ml) {
-        throw new AppError(503, 'ML_NOT_CONFIGURED', 'The risk assessment service is not configured on this server');
-      }
+    assess(actor: Actor, loanId: string, requestId?: string) {
+      return assessLoan(actor, loanId, { trigger: 'MANUAL', requestId });
+    },
 
-      const features: MlFeatures = {
-        monthlyIncome: loan.monthlyIncome,
-        existingMonthlyObligations: loan.existingMonthlyObligations,
-        requestedAmount: loan.requestedAmount,
-        tenureMonths: loan.tenureMonths,
-        repaymentHistoryScore: loan.repaymentHistoryScore,
-        incomeStability: loan.incomeStability,
-        cashFlowVariability: loan.cashFlowVariability,
-      };
-      const prediction = await ml.predict(features, requestId ? { requestId } : {});
-
-      const record = await risk.create({
-        loanId: loan.id,
-        assessedBy: actor.userId,
-        defaultProbability: prediction.assessment.defaultProbability,
-        riskCategory: prediction.assessment.riskCategory,
-        thresholds: prediction.assessment.thresholds,
-        modelVersion: prediction.assessment.modelVersion,
-        modelType: prediction.assessment.modelType,
-        inputFeatures: prediction.inputFeatures,
-        derivedFeatures: prediction.derivedFeatures,
-        explanation: prediction.explanation,
-        inputWarnings: prediction.inputWarnings,
-        disclaimer: prediction.disclaimer,
-        assessedAt: new Date(),
-      });
-
+    /**
+     * Called right after a loan is saved. Never throws: failures are recorded on the loan
+     * (assessmentStatus FAILED) and the application stays SUBMITTED for a later retry.
+     */
+    async assessAfterSubmission(actor: Actor, loanId: string, requestId?: string): Promise<AssessmentOutcome> {
       try {
-        // expectedVersion makes a concurrent assessment of the same loan lose with a 409.
-        await loans.changeStatus(loan.id, 'ASSESSED', {
-          extras: { riskAssessmentId: record.id },
-          expectedVersion: loan.version,
-        });
+        return await assessLoan(actor, loanId, { trigger: 'AUTOMATIC', requestId });
       } catch (err) {
-        await risk.deleteById(record.id).catch((e) => logger.error({ err: e }, 'Could not remove orphan assessment'));
-        throw err;
+        logger.warn({ loanId, code: err instanceof AppError ? err.code : 'ERROR' }, 'Automatic assessment did not complete');
+        const current = await loans.findRaw(loanId);
+        if (current && current.assessmentStatus === 'PENDING') {
+          await loans.setAssessment(loanId, 'FAILED', err instanceof Error ? err.message : 'Assessment failed');
+        }
+        const latest = await loans.findRaw(loanId);
+        return {
+          loanId,
+          assessmentStatus: latest?.assessmentStatus ?? 'FAILED',
+          assessmentMessage: latest?.assessmentMessage ?? null,
+          loanStatus: latest?.status ?? 'SUBMITTED',
+          risk: null,
+        };
       }
-      const updated = await loans.changeStatus(loan.id, 'PENDING_LENDER_DECISION');
-      logger.info({ loanId: loan.id, category: record.riskCategory, modelVersion: record.modelVersion }, 'Loan assessed');
-      return { ...toRiskDto(record), loanStatus: updated.status };
     },
 
     /** Latest assessment for a loan the caller is allowed to see. */
     async getLatest(actor: Actor, loanId: string) {
-      await loans.getForActor(actor, loanId);
+      const loan = await loans.getForActor(actor, loanId);
       const record = await risk.findLatestByLoanId(loanId);
-      if (!record) throw new AppError(404, 'RISK_NOT_FOUND', 'This loan has not been assessed yet');
+      if (!record) {
+        throw new AppError(404, 'RISK_NOT_FOUND', 'This loan has no risk assessment', {
+          assessmentStatus: loan.assessmentStatus,
+          assessmentMessage: loan.assessmentMessage,
+        });
+      }
       return toRiskDto(record);
     },
   };

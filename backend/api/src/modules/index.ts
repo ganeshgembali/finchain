@@ -41,14 +41,17 @@ export function createApiRouter(container: Container, health: HealthDeps): Route
       authenticate,
     ),
   );
-  router.use('/lender', createLenderRouter(createLenderController(container.lenders), authenticate));
+  router.use(
+    '/lender',
+    createLenderRouter(createLenderController(container.lenders, container.decisions), authenticate),
+  );
   router.use(
     '/loan-products',
     createLoanProductRouter(createLoanProductController(container.loanProducts), authenticate),
   );
   // Risk routes (/loans/:id/assess, /loans/:id/risk) come first; other /loans paths fall through.
   router.use('/loans', createRiskRouter(createRiskController(container.risk), authenticate));
-  router.use('/loans', createLoanRouter(createLoanController(container.loans), authenticate));
+  router.use('/loans', createLoanRouter(createLoanController(container.loans, container.loanSubmission), authenticate));
   // Further modules (borrowers, loans, ...) are mounted here.
   return router;
 }
