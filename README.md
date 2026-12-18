@@ -2,7 +2,7 @@
 
 AI-powered, blockchain-based smart lending and financial trust platform.
 
-**Status: Milestone 2 (authentication and digital identity).** Implemented: health, authentication, role-based access and Ed25519-signed demo identity credentials. All other endpoints are documented in the OpenAPI contract as *planned* and return 404. ML, smart contracts, IPFS, audit chain and lending workflow are not built yet.
+**Status: Milestone 3 (borrower profiles, loan products, loan applications).** Implemented: health, authentication, role-based access, Ed25519-signed demo identity credentials, borrower profiles, loan products, loan submission/listing/retrieval, borrower and lender dashboards, and the loan state machine. All other endpoints are documented in the OpenAPI contract as *planned* and return 404. ML assessment, lender decisions, tranches, repayments, smart contracts, IPFS and the audit chain are not built yet.
 
 This is a hackathon prototype using synthetic data only. It is not audited and must not be used for real lending.
 
@@ -144,6 +144,26 @@ The format is a UDYAMFLOW demo format, not a W3C Verifiable Credential. No Aadha
 
 Key rotation: issue new credentials under a new `IDENTITY_KEY_ID` and seed; credentials carry their `keyId`, and retired public keys can be registered in the keyring so older credentials still verify.
 
+## Borrowers, products and loans
+
+| Endpoint | Roles | Notes |
+| --- | --- | --- |
+| `GET/PUT /borrower/profile` | BORROWER | PUT creates (201) or replaces (200). Owner comes from the token. |
+| `GET /borrower/dashboard` | BORROWER | Aggregated from stored loans |
+| `GET /loan-products`, `GET /loan-products/:productId` | any signed-in user | Non-admins see ACTIVE products only |
+| `POST /loan-products`, `PATCH /loan-products/:productId` | ADMIN | `productId` is a unique code such as `EDU-LOAN` |
+| `POST /loans` | BORROWER | Body: `productId`, `requestedAmount`, `purpose`, `tenureMonths`. Financial inputs are copied from the profile. |
+| `GET /loans`, `GET /loans/:loanId` | all roles, scoped | Borrower: own. Lender: assigned to them, or unassigned and open (SUBMITTED, ASSESSED, PENDING_LENDER_DECISION). Admin and auditor: all, read-only. Others' loans return 404. |
+| `GET /lender/applications`, `GET /lender/dashboard` | LENDER | |
+
+List endpoints accept `page`, `limit` (max 100), `status`, `productId`, `from`, `to`, `sortBy` (`applicationDate`, `requestedAmount`, `status`, `loanNumber`) and `order`. Unknown parameters are rejected. Responses carry `meta: { page, limit, total, totalPages }`.
+
+Loan status is changed only by backend code through the state machine in `modules/loans/types/loanStateMachine.ts`. No HTTP endpoint sets it. Amounts are whole INR.
+
+### Concurrency and transactions
+
+Status changes use an atomic compare-and-set (`findOneAndUpdate` filtered on the current status and optionally on `__v`), and every change increments `__v`. Loan numbers (`UF-YYYYMMDD-XXXXXXXX`) are unique-indexed and regenerated on collision. No multi-document transactions are used. They need a MongoDB replica set (Atlas always has one; a standalone `mongod` does not). Add them only after confirming replica-set support.
+
 ## Demo accounts
 
 ```bash
@@ -151,16 +171,24 @@ cd backend/api
 SEED_DEMO_PASSWORD='choose-a-password-1' npm run seed:demo
 ```
 
-Creates `borrower@`, `lender@`, `admin@` and `auditor@demo.udyamflow.test` with the password you set (idempotent; refuses to run with `NODE_ENV=production`). Admin and auditor accounts exist only through this script.
+Creates `borrower@`, `lender@`, `admin@` and `auditor@demo.udyamflow.test` with the password you set, plus four demo loan products: `EDU-LOAN`, `SMALL-BIZ`, `MICRO-ENT` and `EMERGENCY` (idempotent; refuses to run with `NODE_ENV=production`). Admin and auditor accounts exist only through this script.
 
 ## Testing
 
-`npm test` runs entirely offline (unit and API tests, 115 at Milestone 2).
+There are two separate suites.
 
-- API tests use in-memory repositories (`tests/support/memoryRepositories.ts`), so they exercise services, middleware and routes but **not** the Mongoose repositories or a real MongoDB.
-- `tests/models.test.ts` validates schemas and indexes without a database.
-- `tests/openapiSync.test.ts` fails if `docs/api-spec.yaml` lists an implemented operation that is not routed, or a planned one that already is.
-- Mongo-backed behaviour (unique indexes, TTL, atomic updates) has not yet been verified against a live MongoDB. Run the seed script and the curl examples above against your database to check it.
+**Unit and API tests** (`npm test`, 250 tests): fully offline, no database. They use in-memory repositories (`tests/support/memoryRepositories.ts`), so they exercise services, middleware, validation and routes but **not** the Mongoose repositories. `tests/models.test.ts` checks schemas and indexes without connecting. `tests/openapiSync.test.ts` fails if `docs/api-spec.yaml` and the routes disagree.
+
+**MongoDB integration tests** (`npm run test:integration`): real Mongoose repositories against a real server, in `tests/integration/`. They run only when `MONGODB_TEST_URI` is set (otherwise they are skipped). They never read `MONGODB_URI`. Each run creates a throwaway database named `udyamflow_it_<random>` on that server and drops it afterwards, so use a disposable server.
+
+```bash
+docker compose up -d mongo
+MONGODB_TEST_URI=mongodb://127.0.0.1:27017 npm run test:integration
+```
+
+They cover unique and declared indexes, duplicate `loanNumber`/email/`productId`, concurrent profile upserts, optimistic concurrency (`__v`, `VersionError`), concurrent atomic status transitions, list filters/sorting/pagination, aggregation, and an API flow on real MongoDB.
+
+`MONGODB_TEST_COMPAT=ferretdb` exists only for local runs against FerretDB (a MongoDB-compatible server). It tolerates the missing TTL index and skips the concurrency and amount-sum checks, because FerretDB 1.24 is not atomic under concurrent updates and mis-sums a `$group` with two `$sum`s. Do not use it with real MongoDB.
 
 ## Future integration
 

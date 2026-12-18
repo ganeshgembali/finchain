@@ -1,4 +1,5 @@
 import type { Response } from 'express';
+import type { PageMeta } from './pagination.js';
 
 export interface SuccessBody<T> {
   success: true;
@@ -21,6 +22,16 @@ export function sendSuccess<T>(
 ): Response {
   const body: SuccessBody<T> = { success: true, data, message, requestId: res.locals.requestId };
   return res.status(status).json(body);
+}
+
+export function sendPaginated<T>(res: Response, items: T[], meta: PageMeta): Response {
+  return res.status(200).json({
+    success: true,
+    data: items,
+    meta,
+    message: 'Request completed successfully',
+    requestId: res.locals.requestId,
+  });
 }
 
 export function sendError(
