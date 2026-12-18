@@ -7,6 +7,7 @@ import type { Logger } from 'pino';
 import swaggerUi from 'swagger-ui-express';
 import type { Config } from './config/env.js';
 import { createContainer, type Repositories } from './container.js';
+import type { BlockchainGateway } from './integrations/blockchain/blockchain.types.js';
 import type { MlClient } from './integrations/ml/ml.types.js';
 import type { PasswordHasher } from './modules/auth/service/password.service.js';
 import { loadOpenApiDocument } from './config/openapi.js';
@@ -26,6 +27,8 @@ export interface AppDeps {
   hasher?: PasswordHasher;
   /** Override the ML client (tests only). */
   mlClient?: MlClient;
+  /** Contract client (server.ts passes the one it checked at startup; tests pass a fake). */
+  blockchainGateway?: BlockchainGateway;
 }
 
 export function createApp({
@@ -36,6 +39,7 @@ export function createApp({
   repositories,
   hasher,
   mlClient,
+  blockchainGateway,
 }: AppDeps): Express {
   const app = express();
   const prefix = config.API_PREFIX;
@@ -90,6 +94,7 @@ export function createApp({
     repositories,
     ...(hasher ? { hasher } : {}),
     ...(mlClient ? { mlClient } : {}),
+    ...(blockchainGateway ? { blockchainGateway } : {}),
   });
 
   app.get(`${prefix}/openapi.json`, (_req, res) => void res.json(spec));

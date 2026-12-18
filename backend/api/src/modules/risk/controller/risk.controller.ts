@@ -12,7 +12,12 @@ export function createRiskController(service: RiskService) {
     if (outcome.risk) {
       sendSuccess(
         res,
-        { ...outcome.risk, loanStatus: outcome.loanStatus, assessmentStatus: outcome.assessmentStatus },
+        {
+          ...outcome.risk,
+          loanStatus: outcome.loanStatus,
+          assessmentStatus: outcome.assessmentStatus,
+          ...(outcome.blockchain ? { blockchain: outcome.blockchain } : {}),
+        },
         200,
         'Risk assessment completed. A lender must still decide on the loan.',
       );

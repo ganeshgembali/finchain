@@ -1,0 +1,12 @@
+node_modules/
+artifacts/
+cache/
+typechain-types/
+coverage/
+coverage.json
+.env
+.env.*
+!.env.example
+# Local deployment records (addresses differ per machine and the local chain is reset often).
+deployments/*.json
+!deployments/.gitkeep

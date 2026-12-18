@@ -35,6 +35,12 @@ import type {
 } from '../../src/modules/identity/types/identity.types.js';
 import type { NewUser, User, UserRepository } from '../../src/modules/users/types/user.types.js';
 import { DuplicateKeyError } from '../../src/shared/errors.js';
+import type {
+  LoanBlockchainRecord,
+  LoanBlockchainRepository,
+  Section,
+  SectionValue,
+} from '../../src/modules/blockchain/types/blockchain.types.js';
 
 /**
  * In-memory repositories used ONLY by unit/API tests so they run without MongoDB.
@@ -373,6 +379,53 @@ export class MemoryRiskAssessmentRepository implements RiskAssessmentRepository 
   }
 }
 
+export class MemoryLoanBlockchainRepository implements LoanBlockchainRepository {
+  readonly rows = new Map<string, LoanBlockchainRecord>();
+  private copy = (r: LoanBlockchainRecord): LoanBlockchainRecord => structuredClone(r);
+  async findByLoanId(loanId: string) {
+    const r = this.rows.get(loanId);
+    return r ? this.copy(r) : null;
+  }
+  async findManyByLoanIds(loanIds: string[]) {
+    const out = new Map<string, LoanBlockchainRecord>();
+    for (const id of loanIds) {
+      const r = this.rows.get(id);
+      if (r) out.set(id, this.copy(r));
+    }
+    return out;
+  }
+  async ensure(loanId: string, base: Pick<LoanBlockchainRecord, 'loanReference' | 'chainId' | 'contractAddress'>) {
+    if (!this.rows.has(loanId)) {
+      const now = new Date();
+      this.rows.set(loanId, {
+        id: new Types.ObjectId().toHexString(),
+        loanId,
+        ...base,
+        application: null,
+        decision: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    return this.copy(this.rows.get(loanId)!);
+  }
+  async claim<S extends Section>(loanId: string, section: S, expected: string | null, value: SectionValue<S>) {
+    const r = this.rows.get(loanId);
+    if (!r || (r[section]?.operationId ?? null) !== expected) return null;
+    (r as unknown as Record<string, unknown>)[section] = structuredClone(value);
+    r.updatedAt = new Date();
+    return this.copy(r);
+  }
+  async update<S extends Section>(loanId: string, section: S, operationId: string, patch: Partial<SectionValue<S>>) {
+    const r = this.rows.get(loanId);
+    const op = r?.[section];
+    if (!r || !op || op.operationId !== operationId) return null;
+    const defined = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
+    Object.assign(op, structuredClone(defined), { updatedAt: new Date() });
+    return this.copy(r);
+  }
+}
+
 export function createMemoryRepositories() {
   const repos = {
     users: new MemoryUserRepository(),
@@ -384,6 +437,7 @@ export function createMemoryRepositories() {
     riskAssessments: new MemoryRiskAssessmentRepository(),
     lenderProfiles: new MemoryLenderProfileRepository(),
     loanDecisions: new MemoryLoanDecisionRepository(),
+    loanBlockchainRecords: new MemoryLoanBlockchainRepository(),
   };
   return repos satisfies Repositories;
 }

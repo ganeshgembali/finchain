@@ -1,3 +1,4 @@
+import type { BlockchainService } from '../../../integrations/blockchain/blockchain.service.js';
 import { buildPageMeta } from '../../../shared/pagination.js';
 import { maskPan, type BorrowerProfileRepository } from '../../borrowers/types/borrower.types.js';
 import type { Actor, LoanService } from '../../loans/service/loan.service.js';
@@ -18,22 +19,28 @@ export interface LenderServiceDeps {
   users: UserRepository;
   profiles: BorrowerProfileRepository;
   risk: RiskAssessmentRepository;
+  blockchain: Pick<BlockchainService, 'getStatuses'>;
 }
 
 /** Lenders see the shared queue (see LoanService); admins see every application. */
 const scopeFor = (actor: Actor): LoanFilter => (actor.role === 'ADMIN' ? {} : { lenderScope: actor.userId });
 
-export function createLenderService({ loans, users, profiles, risk }: LenderServiceDeps) {
+export function createLenderService({ loans, users, profiles, risk, blockchain }: LenderServiceDeps) {
   /**
    * Adds what a lender needs to review an application. PAN is masked; no passwords,
    * tokens or contact details are included.
    */
   async function withReview(items: LoanDto[]) {
     const borrowerIds = [...new Set(items.map((l) => l.borrowerId))];
-    const [userRows, profileRows, risks] = await Promise.all([
+    const [userRows, profileRows, risks, chain] = await Promise.all([
       users.findManyByIds(borrowerIds),
       profiles.findManyByUserIds(borrowerIds),
       risk.findLatestByLoanIds(items.map((l) => l.id)),
+      // Stored status only: listing never sends or reads transactions.
+      blockchain.getStatuses(
+        items.map((l) => l.id),
+        new Set(items.filter((l) => l.decisionId).map((l) => l.id)),
+      ),
     ]);
     const userById = new Map(userRows.map((u) => [u.id, u]));
     const profileByUser = new Map(profileRows.map((p) => [p.userId, p]));
@@ -77,6 +84,7 @@ export function createLenderService({ loans, users, profiles, risk }: LenderServ
             : null,
           recommendation: rd?.recommendation ?? null,
         },
+        blockchain: chain.get(loan.id) ?? null,
       };
     });
   }
