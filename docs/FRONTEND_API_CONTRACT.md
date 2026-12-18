@@ -1,6 +1,6 @@
 # UdyamFlow backend: frontend API contract
 
-This describes the **implemented and tested** backend API. Every response example below was captured from a live run (Express API + the real Python ML model + a MongoDB-compatible database) with synthetic data; JWTs are redacted. The full schema is `docs/api-spec.yaml` (Swagger UI at `http://localhost:5000/api/v1/docs`).
+This describes the **implemented and tested** backend API. Every response example below was captured from a live run (Express API + the real Python ML model + a MongoDB-compatible database, and for the blockchain section a local Hardhat node) with synthetic data; JWTs are redacted. The full schema is `docs/api-spec.yaml` (Swagger UI at `http://localhost:5000/api/v1/docs`).
 
 ## Basics
 
@@ -21,7 +21,8 @@ This describes the **implemented and tested** backend API. Every response exampl
 - **OTP:** email and SMS OTP are handled by the frontend. There are **no** backend OTP send/verify routes. `emailVerificationToken` and `mobileVerificationToken` may be included in registration; they are ignored (not validated, stored, logged or returned), and the backend does not mark email or mobile as verified.
 - **CIBIL** is optional, borrower-provided and **unverified**. It is stored on the loan application and shown to lenders. It is **not** part of the ML model's feature vector and does not change the prediction.
 - **Risk assessment runs automatically** when a loan is submitted. The frontend never needs to call `/assess`.
-- Disbursement, repayments, documents/IPFS and blockchain are not implemented. Approval is not disbursement.
+- Disbursement, repayments and documents/IPFS are not implemented. Approval is not disbursement.
+- **Blockchain** is an audit record only (see [Blockchain audit trail](#blockchain-audit-trail)): hashes and amounts are written to the `LoanAuditRegistry` contract by the backend. No funds move, and lenders do not sign anything; the frontend never talks to the chain.
 
 ---
 
@@ -288,6 +289,8 @@ The application is saved first, then assessed automatically. Response 201 in eve
 | `COMPLETED` | `PENDING_LENDER_DECISION` | model result stored; `risk` summary included |
 | `NEEDS_REVIEW` | `PENDING_LENDER_DECISION` | the model cannot score it safely (e.g. cash flow outside the model's range); a lender reviews manually; `risk: null` |
 | `FAILED` | `SUBMITTED` | the ML call failed (e.g. service down); the application is kept; a lender can retry |
+
+When the application reaches `PENDING_LENDER_DECISION` (`COMPLETED` or `NEEDS_REVIEW`), the response also has a `blockchain` object (shape in [Blockchain audit trail](#blockchain-audit-trail)); it is absent when the assessment `FAILED`. With blockchain disabled its statuses are `DISABLED`.
 
 Request:
 ```json
@@ -584,7 +587,7 @@ Active products (`EDU-LOAN`, `SMALL-BIZ`, `MICRO-ENT`, `EMERGENCY` after `npm ru
 Shared queue: every lender sees unassigned applications awaiting assessment or decision. The first lender to decide is assigned the loan, and other lenders no longer see it. Admins see all applications.
 
 ### GET /api/v1/lender/applications
-Same query parameters as `GET /loans` (use `status=PENDING_LENDER_DECISION` for the decision queue). Each item is a `Loan` plus `review`. PAN is masked; no mobile, email or other contact data is included.
+Same query parameters as `GET /loans` (use `status=PENDING_LENDER_DECISION` for the decision queue). Each item is a `Loan` plus `review` plus `blockchain` (the stored anchor/decision status; listing never calls the chain). PAN is masked; no mobile, email or other contact data is included.
 ```json
 {
   "success": true,
@@ -826,6 +829,54 @@ Request:
 }
 ```
 
+The response also carries `blockchain` with the on-chain record of this decision. **The decision is saved in the database first and stands even if the blockchain step fails** (`blockchain.decision.status: FAILED`); it can be retried with `POST /loans/:loanId/blockchain/retry`. Live response with blockchain enabled (₹75,000 is recorded on-chain as `7500000` paise):
+```json
+{
+  "success": true,
+  "data": {
+    "decisionId": "6b2576aa3bf32bcf4388914a",
+    "loanId": "6b2576a53bf32bcf43889148",
+    "decision": "APPROVE",
+    "approvedAmount": 75000,
+    "decisionNotes": "Approved for a reduced starter amount",
+    "riskAssessmentId": "6b2576a63bf32bcf43889149",
+    "decidedBy": "6b2576a53bf32bcf43889144",
+    "decidedAt": "2026-12-18T18:08:42.381Z",
+    "status": "APPROVED",
+    "blockchain": {
+      "enabled": true,
+      "chainId": 31337,
+      "contractAddress": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+      "loanReference": "0x52e99e24aab607aa11fd129dd215807eed92e0ccf095ca8a5850f67e6eeccb3d",
+      "application": {
+        "status": "CONFIRMED",
+        "transactionHash": "0xb88eb2a1a3960bf0e0fcf623387e36b146729395a50aa9a662134ca105a1cae1",
+        "blockNumber": 3,
+        "confirmedAt": "2026-12-18T18:08:42.213Z",
+        "error": null,
+        "attempts": 1,
+        "applicationHash": "0x884abb2b6a05dcfc1c3b70f9279f93b74fd3f96acacfc2171410be23e8ed3559",
+        "requestedAmountPaise": "10000000"
+      },
+      "decision": {
+        "status": "CONFIRMED",
+        "transactionHash": "0xf5c6526c0052254db476f7133dff43f1b6980642e3875c6b02210398220c389f",
+        "blockNumber": 4,
+        "confirmedAt": "2026-12-18T18:08:46.514Z",
+        "error": null,
+        "attempts": 1,
+        "decision": "APPROVED",
+        "decisionHash": "0x3de46bc31735553011a8a176a75667484804a63e6b4a307580635fa676e200a1",
+        "approvedAmountPaise": "7500000",
+        "lenderIdentityHash": "0xf843b2d98306745a5bc215fb166a815b7d56a5e185904b08de803632c71b4903"
+      }
+    }
+  },
+  "message": "Loan approved",
+  "requestId": "e2e73a6f-5315-4e8b-9687-fe6e8b9c098a"
+}
+```
+
 Second or concurrent decision → 409 (or 404 for another lender, once the loan is assigned):
 ```json
 {
@@ -852,6 +903,180 @@ Borrower trying to decide → 403:
 
 ---
 
+## Blockchain audit trail
+
+The backend records each application and each lender decision in the `LoanAuditRegistry` contract (see `backend/blockchain/README.md`).
+- The backend's relayer wallet signs every transaction. Lenders do not sign anything.
+- No funds move.
+- Only salted hashes and amounts go on-chain. Amounts are in **paise**, as decimal strings (`"7500000"` = ₹75,000).
+- Salts and snapshots are never returned by the API.
+
+The `blockchain` object, which appears in POST /loans, the lender list, the decision response and the routes below:
+
+| Field | Meaning |
+|---|---|
+| `enabled` | `false` when the server runs with `BLOCKCHAIN_ENABLED=false` (then every status is `DISABLED` and chain fields are `null`) |
+| `chainId`, `contractAddress`, `loanReference` | where the record lives; `loanReference = keccak256("udyamflow:loan:v1:" + loanId)` |
+| `application.status` | `NOT_CONFIGURED` (not sent yet, e.g. assessment not finished), `PENDING`, `CONFIRMED`, `FAILED`, `DISABLED` |
+| `application.applicationHash`, `requestedAmountPaise` | the commitment and amount sent on-chain |
+| `decision` | `null` until a lender decides; then the same status fields plus `decision` (`APPROVED`/`REJECTED`), `decisionHash`, `approvedAmountPaise` (`"0"` for rejections), `lenderIdentityHash` |
+| `transactionHash`, `blockNumber`, `confirmedAt` | set once known (the tx hash is saved before waiting for the receipt) |
+| `error` | `{ code, message }` when `FAILED`: `RPC_UNAVAILABLE`, `TX_TIMEOUT`, `TX_REVERTED`, `CONTRACT_REVERT`, `APPLICATION_NOT_ANCHORED`, `ONCHAIN_CONFLICT` |
+| `attempts` | number of send attempts so far |
+
+The application is anchored **once**, when the assessment moves the loan to `PENDING_LENDER_DECISION`. It is never anchored on page loads, lists, dashboards or `GET /risk`. The decision is recorded right after the lender's decision is saved.
+
+Suggested UI: show a "Recorded on blockchain" badge for `CONFIRMED`, "Pending" for `PENDING`, and a retry button for `FAILED` and for `NOT_CONFIGURED` once the loan is `PENDING_LENDER_DECISION` or later. Hide the badge when `enabled` is `false`.
+
+### GET /api/v1/loans/:loanId/blockchain  (BORROWER own loans, LENDER loans they can see, ADMIN)
+Status plus verification. For each confirmed record, the backend:
+1. Rebuilds the snapshot from the **current** database records.
+2. Recomputes the salted hash.
+3. Compares it with the hash it reads from the contract.
+
+This call is read-only and never sends a transaction. Other users' loans return 404, and AUDITOR gets 403.
+
+`verification.*.status`:
+- `VERIFIED`: the database and the chain agree.
+- `MISMATCH`: the database data was changed after it was recorded. `checks` says which part differs.
+- `NOT_ANCHORED`: nothing on-chain yet.
+- `PENDING`
+- `FAILED`: the operation failed, or the contract is unreachable.
+- `DISABLED`
+
+```json
+{
+  "success": true,
+  "data": {
+    "loanId": "6b2576a53bf32bcf43889148",
+    "enabled": true,
+    "chainId": 31337,
+    "contractAddress": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+    "loanReference": "0x52e99e24aab607aa11fd129dd215807eed92e0ccf095ca8a5850f67e6eeccb3d",
+    "application": {
+      "status": "CONFIRMED",
+      "transactionHash": "0xb88eb2a1a3960bf0e0fcf623387e36b146729395a50aa9a662134ca105a1cae1",
+      "blockNumber": 3,
+      "confirmedAt": "2026-12-18T18:08:42.213Z",
+      "error": null,
+      "attempts": 1,
+      "applicationHash": "0x884abb2b6a05dcfc1c3b70f9279f93b74fd3f96acacfc2171410be23e8ed3559",
+      "requestedAmountPaise": "10000000"
+    },
+    "decision": {
+      "status": "CONFIRMED",
+      "transactionHash": "0xf5c6526c0052254db476f7133dff43f1b6980642e3875c6b02210398220c389f",
+      "blockNumber": 4,
+      "confirmedAt": "2026-12-18T18:08:46.514Z",
+      "error": null,
+      "attempts": 1,
+      "decision": "APPROVED",
+      "decisionHash": "0x3de46bc31735553011a8a176a75667484804a63e6b4a307580635fa676e200a1",
+      "approvedAmountPaise": "7500000",
+      "lenderIdentityHash": "0xf843b2d98306745a5bc215fb166a815b7d56a5e185904b08de803632c71b4903"
+    },
+    "verification": {
+      "application": {
+        "status": "VERIFIED",
+        "message": "The current application data matches the on-chain hash",
+        "onChainHash": "0x884abb2b6a05dcfc1c3b70f9279f93b74fd3f96acacfc2171410be23e8ed3559",
+        "recomputedHash": "0x884abb2b6a05dcfc1c3b70f9279f93b74fd3f96acacfc2171410be23e8ed3559",
+        "checks": {
+          "hashMatchesChain": true,
+          "storedHashMatchesChain": true,
+          "requestedAmountMatchesChain": true
+        }
+      },
+      "decision": {
+        "status": "VERIFIED",
+        "message": "The current decision data matches the on-chain hash",
+        "onChainHash": "0x3de46bc31735553011a8a176a75667484804a63e6b4a307580635fa676e200a1",
+        "recomputedHash": "0x3de46bc31735553011a8a176a75667484804a63e6b4a307580635fa676e200a1",
+        "checks": {
+          "hashMatchesChain": true,
+          "storedHashMatchesChain": true,
+          "decisionMatchesChain": true,
+          "approvedAmountMatchesChain": true,
+          "lenderIdentityMatchesChain": true
+        }
+      }
+    }
+  },
+  "message": "Request completed successfully",
+  "requestId": "ec47a8d4-63cd-4f92-a581-3f6a9632102e"
+}
+```
+
+### POST /api/v1/loans/:loanId/blockchain/retry  (BORROWER own loans, LENDER loans they can see, ADMIN)
+No body. The backend first reads the contract, so a transaction that landed after a timeout is adopted, not sent twice. It then sends what is still missing (the application first, then the decision), reusing the stored hash. Calling it when everything is `CONFIRMED` does nothing and returns the status. The response has the same shape as GET.
+
+409 codes:
+- `BLOCKCHAIN_DISABLED`
+- `LOAN_NOT_READY`: the assessment is not finished. The loan is still `SUBMITTED`.
+- `BLOCKCHAIN_OPERATION_IN_PROGRESS`: a transaction is still pending.
+
+Live response while the chain was down (the application anchor failed, so the decision is waiting for it; the database decision is `APPROVED` regardless):
+```json
+{
+  "success": true,
+  "data": {
+    "loanId": "6b2576bc3bf32bcf43889150",
+    "enabled": true,
+    "chainId": 31337,
+    "contractAddress": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+    "loanReference": "0x1d4d3fca59555787a15da62b3bf89a6a5d8221a86a60fcd34d6498fdda55329d",
+    "application": {
+      "status": "FAILED",
+      "transactionHash": null,
+      "blockNumber": null,
+      "confirmedAt": null,
+      "error": {
+        "code": "RPC_UNAVAILABLE",
+        "message": "The blockchain RPC endpoint is unreachable"
+      },
+      "attempts": 4,
+      "applicationHash": "0x81c0c9bffb7d7025c314252fd326f65b0ea6d625f232280fb18d33ce1615ebb8",
+      "requestedAmountPaise": "5000000"
+    },
+    "decision": {
+      "status": "FAILED",
+      "transactionHash": null,
+      "blockNumber": null,
+      "confirmedAt": null,
+      "error": {
+        "code": "APPLICATION_NOT_ANCHORED",
+        "message": "The application must be anchored before the decision"
+      },
+      "attempts": 3,
+      "decision": "APPROVED",
+      "decisionHash": "0x0cebf526dca95294cf9c09f82dc7c22901a1ed30cc73d733454a7ee16aface98",
+      "approvedAmountPaise": "5000000",
+      "lenderIdentityHash": "0x8e6fa3dc1692c37aa7b5c8e1f301e5f3b5f10346568c0870cfee6538c6dbd1e1"
+    },
+    "verification": {
+      "application": {
+        "status": "FAILED",
+        "message": "The blockchain RPC endpoint is unreachable",
+        "onChainHash": null,
+        "recomputedHash": null,
+        "checks": null
+      },
+      "decision": {
+        "status": "FAILED",
+        "message": "The application must be anchored before the decision",
+        "onChainHash": null,
+        "recomputedHash": null,
+        "checks": null
+      }
+    }
+  },
+  "message": "Blockchain retry processed",
+  "requestId": "58f09deb-ac68-43f9-85cf-81e1303d3dbf"
+}
+```
+
+---
+
 ## How risk is computed (for display)
 
 - The model is a Random Forest trained on **synthetic** data. It returns a default probability, a LOW/MEDIUM/HIGH band (LOW < 15%, MEDIUM < 40%, otherwise HIGH) and SHAP factors. The thresholds are unchanged from Milestone 4.
@@ -869,6 +1094,7 @@ Borrower trying to decide → 403:
 ## Environment
 
 - **API** (`backend/api/.env`): `MONGODB_URI`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `IDENTITY_SIGNING_KEY`, `FRONTEND_ORIGIN`, `ML_SERVICE_URL`, `ML_SERVICE_TOKEN`, optional `ML_TIMEOUT_MS`, `RECOMMENDATION_MAX_INSTALLMENT_RATIO`, `RECOMMENDATION_MEDIUM_RISK_FACTOR`, `LENDER_MAX_APPROVAL_AMOUNT`, `AUTH_RATE_LIMIT_MAX`.
+- **API blockchain** (optional, off by default): `BLOCKCHAIN_ENABLED`, `BLOCKCHAIN_RPC_URL`, `BLOCKCHAIN_CHAIN_ID`, `BLOCKCHAIN_CONTRACT_ADDRESS`, `BLOCKCHAIN_RELAYER_PRIVATE_KEY`, optional `BLOCKCHAIN_OWNER_ADDRESS`, `BLOCKCHAIN_CONFIRMATIONS`, `BLOCKCHAIN_TX_TIMEOUT_MS`. Setup in `backend/blockchain/README.md`.
 - **ML** (`backend/ml/.env`): `ML_SERVICE_TOKEN` (same value as the API's).
 - **Frontend:** only `NEXT_PUBLIC_API_BASE_URL=http://localhost:5000/api/v1`. No secret belongs in the frontend.
 
@@ -879,3 +1105,4 @@ Borrower trying to decide → 403:
 - OTP is frontend-only.
 - No disbursement or repayments; `APPROVED` is the end of this flow.
 - Repayment history and stability are always imputed for now.
+- The blockchain is a local Hardhat chain with one backend relayer; on-chain records prove that data has not changed since it was written, not who the lender was (the backend vouches for that).

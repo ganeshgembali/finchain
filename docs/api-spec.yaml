@@ -576,6 +576,9 @@ paths:
                             properties:
                               risk:
                                 oneOf: [{ $ref: '#/components/schemas/RiskSummary' }, { type: 'null' }]
+                              blockchain:
+                                description: Present when the application reached PENDING_LENDER_DECISION (anchored once, here).
+                                allOf: [{ $ref: '#/components/schemas/LoanBlockchain' }]
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -939,12 +942,18 @@ paths:
       - { $ref: '#/components/parameters/LoanId' }
     get:
       tags: [Blockchain & Audit]
-      operationId: getLoanBlockchainRecord
-      summary: "[PLANNED] Get on-chain records for a loan"
-      x-status: planned
+      operationId: getLoanBlockchainStatus
+      summary: Blockchain anchor status and hash verification for a loan
+      description: |
+        Roles: BORROWER (own loans), LENDER (loans visible to them), ADMIN. Other loans return 404.
+        Returns the stored status of the application anchor and the decision record, then verifies
+        each confirmed record: the backend rebuilds the snapshot from the current database records,
+        recomputes the salted hash and compares it with the hash read from the LoanAuditRegistry
+        contract. Read-only: never sends a transaction. Salts and snapshots are never returned.
+        With BLOCKCHAIN_ENABLED=false every status is DISABLED and no RPC call is made.
       responses:
         '200':
-          description: On-chain record.
+          description: Status and verification.
           content:
             application/json:
               schema:
@@ -952,9 +961,39 @@ paths:
                   - { $ref: '#/components/schemas/SuccessEnvelope' }
                   - type: object
                     properties:
-                      data: { $ref: '#/components/schemas/BlockchainRecord' }
+                      data: { $ref: '#/components/schemas/LoanBlockchainStatus' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /loans/{loanId}/blockchain/retry:
+    parameters:
+      - { $ref: '#/components/parameters/LoanId' }
+    post:
+      tags: [Blockchain & Audit]
+      operationId: retryLoanBlockchain
+      summary: Retry a failed or missing application anchor / decision record
+      description: |
+        Roles: BORROWER (own loans), LENDER (loans visible to them), ADMIN. No request body.
+        Reads the contract first: a record that already landed (e.g. after a timeout) is adopted,
+        never sent twice. Then sends whatever is still missing (application first, then decision),
+        reusing the stored commitment. Idempotent when everything is CONFIRMED.
+        409 codes: BLOCKCHAIN_DISABLED, LOAN_NOT_READY (assessment not finished),
+        BLOCKCHAIN_OPERATION_IN_PROGRESS (a transaction is still pending).
+      responses:
+        '200':
+          description: Status after the retry (same shape as GET).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/LoanBlockchainStatus' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
   /audit/{loanId}/events:
     parameters:
       - { $ref: '#/components/parameters/LoanId' }
@@ -1752,6 +1791,9 @@ components:
                   description: defaultProbability, riskCategory, thresholds, modelVersion, modelType, topFactors, summary, imputedFeatures, dataQualityWarnings, inputWarnings, assessedAt.
                 recommendation:
                   oneOf: [{ $ref: '#/components/schemas/Recommendation' }, { type: 'null' }]
+            blockchain:
+              description: Stored blockchain status (no RPC call while listing).
+              allOf: [{ $ref: '#/components/schemas/LoanBlockchain' }]
     LenderApplicationPage:
       type: object
       required: [success, data, meta]
@@ -1790,6 +1832,11 @@ components:
         riskAssessmentId: { oneOf: [{ $ref: '#/components/schemas/ObjectId' }, { type: 'null' }] }
         decidedBy: { $ref: '#/components/schemas/ObjectId' }
         decidedAt: { type: string, format: date-time }
+        blockchain:
+          description: |
+            On-chain record of this decision. The decision is saved in the database even when this is FAILED;
+            retry with POST /loans/{loanId}/blockchain/retry.
+          allOf: [{ $ref: '#/components/schemas/LoanBlockchain' }]
     Tranche:
       type: object
       properties:
@@ -1825,20 +1872,76 @@ components:
         sha256: { type: string }
         uploadedAt: { type: string, format: date-time }
 
-    BlockchainRecord:
+    BlockchainOperationStatus:
+      type: string
+      enum: [DISABLED, NOT_CONFIGURED, PENDING, CONFIRMED, FAILED]
+      description: |
+        DISABLED: BLOCKCHAIN_ENABLED=false. NOT_CONFIGURED: enabled, but nothing sent for this loan yet.
+        PENDING: transaction in progress. CONFIRMED: mined with the configured confirmations.
+        FAILED: not recorded (see error); retry with POST /loans/{loanId}/blockchain/retry.
+    BlockchainOperation:
       type: object
       properties:
-        loanId: { $ref: '#/components/schemas/ObjectId' }
-        contractAddress: { type: string }
-        transactions:
-          type: array
-          items:
-            type: object
-            properties:
-              txHash: { type: string }
-              blockNumber: { type: integer }
-              event: { type: string }
-              timestamp: { type: string, format: date-time }
+        status: { $ref: '#/components/schemas/BlockchainOperationStatus' }
+        transactionHash: { type: [string, 'null'] }
+        blockNumber: { type: [integer, 'null'] }
+        confirmedAt: { type: [string, 'null'], format: date-time }
+        error:
+          type: [object, 'null']
+          properties:
+            code: { type: string, description: 'e.g. RPC_UNAVAILABLE, TX_TIMEOUT, TX_REVERTED, CONTRACT_REVERT, APPLICATION_NOT_ANCHORED' }
+            message: { type: string }
+        attempts: { type: integer }
+    LoanBlockchain:
+      type: object
+      description: Never contains salts or snapshots. Amounts are paise (1 rupee = 100 paise) as decimal strings.
+      properties:
+        enabled: { type: boolean }
+        chainId: { type: [integer, 'null'] }
+        contractAddress: { type: [string, 'null'] }
+        loanReference: { type: [string, 'null'], description: 'keccak256("udyamflow:loan:v1:" + loanId)' }
+        application:
+          allOf:
+            - { $ref: '#/components/schemas/BlockchainOperation' }
+            - type: object
+              properties:
+                applicationHash: { type: [string, 'null'] }
+                requestedAmountPaise: { type: [string, 'null'] }
+        decision:
+          oneOf:
+            - type: 'null'
+            - allOf:
+                - { $ref: '#/components/schemas/BlockchainOperation' }
+                - type: object
+                  properties:
+                    decision: { type: [string, 'null'], enum: [APPROVED, REJECTED, null] }
+                    decisionHash: { type: [string, 'null'] }
+                    approvedAmountPaise: { type: [string, 'null'] }
+                    lenderIdentityHash: { type: [string, 'null'] }
+    BlockchainVerification:
+      type: object
+      properties:
+        status: { type: string, enum: [VERIFIED, MISMATCH, NOT_ANCHORED, PENDING, FAILED, DISABLED] }
+        message: { type: string }
+        onChainHash: { type: [string, 'null'] }
+        recomputedHash: { type: [string, 'null'] }
+        checks:
+          type: [object, 'null']
+          additionalProperties: { type: boolean }
+    LoanBlockchainStatus:
+      allOf:
+        - type: object
+          properties:
+            loanId: { $ref: '#/components/schemas/ObjectId' }
+        - { $ref: '#/components/schemas/LoanBlockchain' }
+        - type: object
+          properties:
+            verification:
+              type: object
+              properties:
+                application: { $ref: '#/components/schemas/BlockchainVerification' }
+                decision:
+                  oneOf: [{ $ref: '#/components/schemas/BlockchainVerification' }, { type: 'null' }]
     AuditEvent:
       type: object
       properties:

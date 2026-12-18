@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { createApp } from '../src/app.js';
+import type { BlockchainGateway } from '../src/integrations/blockchain/blockchain.types.js';
 import type { MlClient } from '../src/integrations/ml/ml.types.js';
 import { loadConfig, type Config } from '../src/config/env.js';
 import { createLogger } from '../src/utils/logger.js';
@@ -22,7 +23,13 @@ export function testConfig(overrides: NodeJS.ProcessEnv = {}): Config {
 }
 
 export function testApp(
-  opts: { dbUp?: boolean; shuttingDown?: boolean; env?: NodeJS.ProcessEnv; mlClient?: MlClient } = {},
+  opts: {
+    dbUp?: boolean;
+    shuttingDown?: boolean;
+    env?: NodeJS.ProcessEnv;
+    mlClient?: MlClient;
+    blockchainGateway?: BlockchainGateway;
+  } = {},
 ) {
   const config = testConfig(opts.env);
   const repositories = createMemoryRepositories();
@@ -33,6 +40,7 @@ export function testApp(
     isShuttingDown: () => opts.shuttingDown ?? false,
     repositories,
     ...(opts.mlClient ? { mlClient: opts.mlClient } : {}),
+    ...(opts.blockchainGateway ? { blockchainGateway: opts.blockchainGateway } : {}),
   });
   return Object.assign(app, { repositories, config });
 }

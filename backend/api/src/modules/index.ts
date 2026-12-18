@@ -3,6 +3,8 @@ import type { Container } from '../container.js';
 import { createAuthRateLimiter } from '../middleware/rateLimit.js';
 import { createAuthController } from './auth/controller/auth.controller.js';
 import { createAuthRouter } from './auth/routes/auth.routes.js';
+import { createBlockchainController } from './blockchain/controller/blockchain.controller.js';
+import { createBlockchainRouter } from './blockchain/routes/blockchain.routes.js';
 import { createBorrowerController } from './borrowers/controller/borrower.controller.js';
 import { createBorrowerRouter } from './borrowers/routes/borrower.routes.js';
 import { createLenderController } from './lenders/controller/lender.controller.js';
@@ -51,6 +53,7 @@ export function createApiRouter(container: Container, health: HealthDeps): Route
   );
   // Risk routes (/loans/:id/assess, /loans/:id/risk) come first; other /loans paths fall through.
   router.use('/loans', createRiskRouter(createRiskController(container.risk), authenticate));
+  router.use('/loans', createBlockchainRouter(createBlockchainController(container.blockchain), authenticate));
   router.use('/loans', createLoanRouter(createLoanController(container.loans, container.loanSubmission), authenticate));
   // Further modules (borrowers, loans, ...) are mounted here.
   return router;

@@ -1,4 +1,5 @@
 import type { Logger } from 'pino';
+import type { LoanBlockchainView } from '../../blockchain/types/blockchain.types.js';
 import { AppError, DuplicateKeyError } from '../../../shared/errors.js';
 import type { Actor, LoanService } from '../../loans/service/loan.service.js';
 import { assertTransition } from '../../loans/types/loanStateMachine.js';
@@ -10,13 +11,18 @@ export interface DecisionServiceDeps {
   loans: LoanService;
   /** Optional absolute ceiling (LENDER_MAX_APPROVAL_AMOUNT). */
   maxApprovalAmount?: number | undefined;
+  /**
+   * Records the saved decision on-chain. Must never throw: the database decision stands even
+   * when the blockchain is unavailable (it can be retried later).
+   */
+  recordOnChain?: ((loanId: string) => Promise<LoanBlockchainView>) | undefined;
   logger: Logger;
 }
 
 const ALREADY_DECIDED = () =>
   new AppError(409, 'DECISION_ALREADY_RECORDED', 'A decision has already been recorded for this loan');
 
-export function createDecisionService({ decisions, loans, maxApprovalAmount, logger }: DecisionServiceDeps) {
+export function createDecisionService({ decisions, loans, maxApprovalAmount, recordOnChain, logger }: DecisionServiceDeps) {
   return {
     /**
      * Records the lender's decision and moves the loan PENDING_LENDER_DECISION -> APPROVED/REJECTED.
@@ -75,7 +81,8 @@ export function createDecisionService({ decisions, loans, maxApprovalAmount, log
         throw err;
       }
       logger.info({ loanId: loan.id, decision: input.decision, lenderId: actor.userId }, 'Lender decision recorded');
-      return { ...toDecisionDto(record), status: updated.status };
+      const chain = recordOnChain ? { blockchain: await recordOnChain(loan.id) } : {};
+      return { ...toDecisionDto(record), status: updated.status, ...chain };
     },
   };
 }

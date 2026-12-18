@@ -12,7 +12,12 @@ export function createLoanSubmissionService(loans: LoanService, risk: RiskServic
       const saved = await loans.submit(actor.userId, input);
       const outcome = await risk.assessAfterSubmission(actor, saved.id, requestId);
       const loan = await loans.getForActor(actor, saved.id);
-      return { ...loan, risk: outcome.risk ? riskSummary(outcome.risk) : null };
+      return {
+        ...loan,
+        risk: outcome.risk ? riskSummary(outcome.risk) : null,
+        // Present only when the application reached PENDING_LENDER_DECISION (assessment done).
+        ...(outcome.blockchain ? { blockchain: outcome.blockchain } : {}),
+      };
     },
   };
 }

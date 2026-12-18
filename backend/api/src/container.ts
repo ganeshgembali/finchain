@@ -14,6 +14,12 @@ import { MongoBorrowerProfileRepository } from './modules/borrowers/repository/b
 import { createBorrowerService } from './modules/borrowers/service/borrower.service.js';
 import { createBorrowerDashboardService } from './modules/borrowers/service/borrowerDashboard.service.js';
 import type { BorrowerProfileRepository } from './modules/borrowers/types/borrower.types.js';
+import { createEthersGateway } from './integrations/blockchain/blockchain.client.js';
+import { blockchainConfigFrom } from './integrations/blockchain/blockchain.config.js';
+import { createBlockchainService } from './integrations/blockchain/blockchain.service.js';
+import type { BlockchainGateway } from './integrations/blockchain/blockchain.types.js';
+import { MongoLoanBlockchainRepository } from './modules/blockchain/repository/loanBlockchainRecord.mongo.repository.js';
+import type { LoanBlockchainRepository } from './modules/blockchain/types/blockchain.types.js';
 import { createMlClient } from './integrations/ml/ml.client.js';
 import type { MlClient } from './integrations/ml/ml.types.js';
 import { MongoRiskAssessmentRepository } from './modules/risk/repository/riskAssessment.mongo.repository.js';
@@ -45,6 +51,7 @@ export interface Repositories {
   riskAssessments: RiskAssessmentRepository;
   lenderProfiles: LenderProfileRepository;
   loanDecisions: LoanDecisionRepository;
+  loanBlockchainRecords: LoanBlockchainRepository;
 }
 
 export const createMongoRepositories = (): Repositories => ({
@@ -57,7 +64,17 @@ export const createMongoRepositories = (): Repositories => ({
   riskAssessments: new MongoRiskAssessmentRepository(),
   lenderProfiles: new MongoLenderProfileRepository(),
   loanDecisions: new MongoLoanDecisionRepository(),
+  loanBlockchainRecords: new MongoLoanBlockchainRepository(),
 });
+
+/**
+ * The contract client when BLOCKCHAIN_ENABLED=true, else null. Construction makes no RPC call;
+ * server.ts runs `checkReadiness()` before listening.
+ */
+export function createBlockchainGateway(config: Config, logger: Logger): BlockchainGateway | null {
+  const cfg = blockchainConfigFrom(config);
+  return cfg ? createEthersGateway(cfg, logger) : null;
+}
 
 export function createContainer(opts: {
   config: Config;
@@ -66,6 +83,8 @@ export function createContainer(opts: {
   hasher?: PasswordHasher;
   /** Override the ML client (tests). By default one is built from ML_SERVICE_URL/TOKEN. */
   mlClient?: MlClient;
+  /** Override the contract client (tests, or a pre-checked one from server.ts). Ignored when disabled. */
+  blockchainGateway?: BlockchainGateway;
 }) {
   const { config, logger, repositories } = opts;
   const tokens = createTokenService(config);
@@ -99,16 +118,27 @@ export function createContainer(opts: {
     profiles: repositories.borrowerProfiles,
   });
   const borrowerDashboard = createBorrowerDashboardService(loans, repositories.borrowerProfiles);
+  const blockchain = createBlockchainService({
+    gateway: config.BLOCKCHAIN_ENABLED ? (opts.blockchainGateway ?? createBlockchainGateway(config, logger)) : null,
+    records: repositories.loanBlockchainRecords,
+    loans,
+    risk: repositories.riskAssessments,
+    decisions: repositories.loanDecisions,
+    txTimeoutMs: config.BLOCKCHAIN_TX_TIMEOUT_MS,
+    logger,
+  });
   const lenders = createLenderService({
     loans,
     users: repositories.users,
     profiles: repositories.borrowerProfiles,
     risk: repositories.riskAssessments,
+    blockchain,
   });
   const decisions = createDecisionService({
     decisions: repositories.loanDecisions,
     loans,
     maxApprovalAmount: config.LENDER_MAX_APPROVAL_AMOUNT,
+    recordOnChain: blockchain.recordLenderDecision,
     logger,
   });
 
@@ -127,6 +157,7 @@ export function createContainer(opts: {
     loans,
     ml: mlClient,
     recommendation: config,
+    anchor: blockchain.anchorLoanApplication,
     logger,
   });
   const loanSubmission = createLoanSubmissionService(loans, risk);
@@ -146,6 +177,7 @@ export function createContainer(opts: {
     lenders,
     risk,
     decisions,
+    blockchain,
     loanSubmission,
   };
 }

@@ -1,4 +1,5 @@
 import type { Logger } from 'pino';
+import type { LoanBlockchainView } from '../../blockchain/types/blockchain.types.js';
 import type { MlClient } from '../../../integrations/ml/ml.types.js';
 import { AppError } from '../../../shared/errors.js';
 import type { Actor, LoanService } from '../../loans/service/loan.service.js';
@@ -19,6 +20,8 @@ export interface RiskServiceDeps {
   /** Undefined when ML_SERVICE_TOKEN is not configured. */
   ml?: MlClient | undefined;
   recommendation: RecommendationConfig;
+  /** Anchors the application on-chain once it is ready for a lender. Must never throw. */
+  anchor?: ((loanId: string) => Promise<LoanBlockchainView>) | undefined;
   logger: Logger;
 }
 
@@ -28,6 +31,8 @@ export interface AssessmentOutcome {
   assessmentMessage: string | null;
   loanStatus: LoanStatus;
   risk: RiskAssessmentDto | null;
+  /** Present when the application reached PENDING_LENDER_DECISION in this call. */
+  blockchain?: LoanBlockchainView;
 }
 
 /** Compact view returned with POST /loans and in lender lists. */
@@ -42,7 +47,13 @@ export const riskSummary = (r: RiskAssessmentDto) => ({
   assessedAt: r.assessedAt,
 });
 
-export function createRiskService({ risk, loans, ml, recommendation, logger }: RiskServiceDeps) {
+export function createRiskService({ risk, loans, ml, recommendation, anchor, logger }: RiskServiceDeps) {
+  /**
+   * Anchoring happens exactly here, once per assessment that reaches PENDING_LENDER_DECISION
+   * (never on reads). The blockchain service is idempotent and never throws.
+   */
+  const anchorIfEnabled = async (loanId: string) => (anchor ? { blockchain: await anchor(loanId) } : {});
+
   /** The model cannot score this application: send it to a lender for manual review. */
   async function routeToManualReview(loan: LoanDto, message: string): Promise<AssessmentOutcome> {
     const updated = await loans.changeStatus(loan.id, 'PENDING_LENDER_DECISION', {
@@ -50,7 +61,14 @@ export function createRiskService({ risk, loans, ml, recommendation, logger }: R
       expectedVersion: loan.version,
     });
     logger.info({ loanId: loan.id }, 'Loan routed to manual review');
-    return { loanId: loan.id, assessmentStatus: 'NEEDS_REVIEW', assessmentMessage: message, loanStatus: updated.status, risk: null };
+    return {
+      loanId: loan.id,
+      assessmentStatus: 'NEEDS_REVIEW',
+      assessmentMessage: message,
+      loanStatus: updated.status,
+      risk: null,
+      ...(await anchorIfEnabled(loan.id)),
+    };
   }
 
   async function assessLoan(
@@ -132,6 +150,7 @@ export function createRiskService({ risk, loans, ml, recommendation, logger }: R
       assessmentMessage: null,
       loanStatus: updated.status,
       risk: toRiskDto(record),
+      ...(await anchorIfEnabled(loan.id)),
     };
   }
 
