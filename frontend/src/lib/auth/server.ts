@@ -52,18 +52,39 @@ function getUserFromResponse(payload: unknown): AuthenticatedUser | null {
 
 export async function getAuthenticatedUser(): Promise<AuthenticatedUser | null> {
     // MOCK:
-    if (
-        process.env.NODE_ENV === "development" &&
-        process.env.DEMO_AUTH_ROLE === "lender"
-    ) {
-        return {
-            role: "lender",
-            name: "Demo Lender",
-        };
+    if (process.env.NODE_ENV === "development") {
+        switch (process.env.DEMO_AUTH_ROLE) {
+            case "borrower":
+                return {
+                    role: "borrower",
+                    name: "Demo Borrower",
+                };
+
+            case "lender":
+                return {
+                    role: "lender",
+                    name: "Demo Lender",
+                };
+
+            case "admin":
+                return {
+                    role: "admin",
+                    name: "Demo Administrator",
+                };
+
+            case "auditor":
+                return {
+                    role: "auditor",
+                    name: "Demo Auditor",
+                };
+
+            default:
+                break;
+        }
     }
 
     // --- MOCK - COMPLETE ----
-    
+
     const cookieStore = await cookies();
     const cookieHeader = cookieStore.toString();
 
