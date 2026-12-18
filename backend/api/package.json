@@ -12,10 +12,14 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
+    "seed:demo": "tsx src/scripts/seed.ts",
+    "keys:generate": "node -e \"console.log(require('crypto').randomBytes(32).toString('base64'))\"",
     "test": "vitest run",
     "test:watch": "vitest"
   },
   "dependencies": {
+    "argon2": "^0.45.3",
+    "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.6",
@@ -29,6 +33,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/cookie-parser": "^1.4.10",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.10",

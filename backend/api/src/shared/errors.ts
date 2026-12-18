@@ -21,7 +21,21 @@ export class AppError extends Error {
   static forbidden(message = 'Access denied') {
     return new AppError(403, 'FORBIDDEN', message);
   }
+  static conflict(message: string, code = 'CONFLICT') {
+    return new AppError(409, code, message);
+  }
   static notFound(message = 'Resource not found') {
     return new AppError(404, 'NOT_FOUND', message);
   }
 }
+
+/** Thrown by repositories when a unique index is violated. */
+export class DuplicateKeyError extends Error {
+  constructor(public readonly field: string) {
+    super(`Duplicate value for ${field}`);
+    this.name = 'DuplicateKeyError';
+  }
+}
+
+export const isMongoDuplicateKey = (err: unknown): err is { code: number; keyPattern?: object } =>
+  typeof err === 'object' && err !== null && (err as { code?: number }).code === 11000;

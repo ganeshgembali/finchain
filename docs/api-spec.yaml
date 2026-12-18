@@ -6,7 +6,7 @@ info:
   description: |
     REST API for UDYAMFLOW.
 
-    **Implementation status (Milestone 1):** only the `Health` endpoints are operational.
+    **Implementation status (Milestone 2):** `Health`, `Authentication` and `Identity` are implemented.
     Every other operation is marked `x-status: planned` and prefixed with **[PLANNED]**.
     Planned operations are the agreed contract for the frontend but currently respond with
     `404 NOT_FOUND`. Planned contracts may change before implementation.
@@ -23,9 +23,9 @@ tags:
   - name: Health
     description: Operational endpoints.
   - name: Authentication
-    description: "[PLANNED] Registration, login and token lifecycle."
+    description: Registration, login, token rotation, logout and password change.
   - name: Identity
-    description: "[PLANNED] Identity credentials and verification."
+    description: Ed25519-signed demo identity credentials and verification.
   - name: Borrower
     description: "[PLANNED] Borrower views."
   - name: Loans
@@ -89,24 +89,40 @@ paths:
     post:
       tags: [Authentication]
       operationId: register
-      summary: "[PLANNED] Register a user"
-      x-status: planned
+      summary: Register a borrower or lender account
+      description: |
+        Creates the account, issues a signed demo identity credential and starts a session.
+        `ADMIN` and `AUDITOR` accounts cannot be self-registered.
+        The refresh token is returned only as an HttpOnly cookie (`udyamflow_refresh`).
+        Rate limited (stricter than the global limit).
       security: []
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/RegisterRequest' }
+            example: { email: borrower@example.test, password: 'Str0ng-Test-Pass1', name: Asha Demo, role: BORROWER }
       responses:
-        '201': { $ref: '#/components/responses/AuthTokens' }
+        '201':
+          description: Account created.
+          headers:
+            Set-Cookie: { $ref: '#/components/headers/RefreshCookie' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
         '400': { $ref: '#/components/responses/ValidationError' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
   /auth/login:
     post:
       tags: [Authentication]
       operationId: login
-      summary: "[PLANNED] Log in"
-      x-status: planned
+      summary: Log in
+      description: |
+        Returns a short-lived access token (send as `Authorization: Bearer`) and sets the refresh cookie.
+        Failures always return the generic `INVALID_CREDENTIALS` error. After 5 consecutive failures
+        an account is locked for 15 minutes (the same generic error is returned while locked).
+        Disabled accounts receive `403 ACCOUNT_DISABLED`.
       security: []
       requestBody:
         required: true
@@ -114,44 +130,58 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/LoginRequest' }
       responses:
-        '200': { $ref: '#/components/responses/AuthTokens' }
+        '200':
+          description: Logged in.
+          headers:
+            Set-Cookie: { $ref: '#/components/headers/RefreshCookie' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
   /auth/refresh:
     post:
       tags: [Authentication]
       operationId: refreshToken
-      summary: "[PLANNED] Exchange a refresh token for new tokens"
-      x-status: planned
+      summary: Rotate the refresh token and get a new access token
+      description: |
+        Reads the `udyamflow_refresh` cookie (browsers must send `credentials: 'include'`) and
+        issues a new access token plus a new refresh cookie. The previous refresh token becomes invalid.
+        Re-using an already-rotated token revokes the whole session family.
+        If an `Origin` header is sent it must be an allowed frontend origin.
       security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/RefreshRequest' }
       responses:
-        '200': { $ref: '#/components/responses/AuthTokens' }
+        '200':
+          description: Tokens rotated.
+          headers:
+            Set-Cookie: { $ref: '#/components/headers/RefreshCookie' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
   /auth/logout:
     post:
       tags: [Authentication]
       operationId: logout
-      summary: "[PLANNED] Log out and revoke the refresh token"
-      x-status: planned
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/RefreshRequest' }
+      summary: Log out
+      description: Revokes the session identified by the refresh cookie and clears the cookie. Idempotent.
+      security: []
       responses:
-        '204': { description: Logged out. }
-        '401': { $ref: '#/components/responses/Unauthorized' }
+        '200':
+          description: Logged out.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NullDataResponse' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /auth/me:
     get:
       tags: [Authentication]
       operationId: getCurrentUser
-      summary: "[PLANNED] Get the authenticated user"
-      x-status: planned
+      summary: Get the authenticated user
       responses:
         '200':
           description: Current user.
@@ -164,13 +194,37 @@ paths:
                     properties:
                       data: { $ref: '#/components/schemas/User' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /auth/change-password:
+    post:
+      tags: [Authentication]
+      operationId: changePassword
+      summary: Change the password
+      description: |
+        Revokes every refresh token and all access tokens issued before the change.
+        The client must log in again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChangePasswordRequest' }
+      responses:
+        '200':
+          description: Password changed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NullDataResponse' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
 
   /identity/credential:
     get:
       tags: [Identity]
       operationId: getIdentityCredential
-      summary: "[PLANNED] Get the caller's identity credential"
-      x-status: planned
+      summary: Get the caller's signed identity credential
+      description: Issued automatically at registration. Signed with Ed25519 over the canonical JSON of the claims.
       responses:
         '200':
           description: Identity credential.
@@ -184,12 +238,34 @@ paths:
                       data: { $ref: '#/components/schemas/IdentityCredential' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /identity/status:
+    get:
+      tags: [Identity]
+      operationId: getIdentityStatus
+      summary: Live verification status of the caller's credential
+      responses:
+        '200':
+          description: Status.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/IdentityStatus' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /identity/verify:
     post:
       tags: [Identity]
       operationId: verifyIdentity
-      summary: "[PLANNED] Submit identity details for verification"
-      x-status: planned
+      summary: Verify a credential (AUDITOR, ADMIN)
+      description: |
+        Verifies a credential by stored `credentialId`, or a full presented `credential` document.
+        Checks the Ed25519 signature, signing key, expiry, revocation, equality with the issued record
+        and that the subject is still an active user with the signed role.
+        The response contains the proof material (public key, key id, SHA-256 of the canonical payload).
+        Always HTTP 200 with `data.valid`; `404` only when a `credentialId` is unknown.
       requestBody:
         required: true
         content:
@@ -205,9 +281,11 @@ paths:
                   - { $ref: '#/components/schemas/SuccessEnvelope' }
                   - type: object
                     properties:
-                      data: { $ref: '#/components/schemas/IdentityCredential' }
+                      data: { $ref: '#/components/schemas/VerificationResult' }
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   /borrower/dashboard:
     get:
@@ -626,6 +704,13 @@ components:
       bearerFormat: JWT
       description: Short-lived access token issued by `/auth/login`.
 
+  headers:
+    RefreshCookie:
+      description: |
+        `udyamflow_refresh=<jwt>; Path=/api/v1/auth; HttpOnly; SameSite=Lax` (plus `Secure` in production).
+        Not readable from JavaScript. Browser clients must call refresh/logout with `credentials: 'include'`.
+      schema: { type: string }
+
   parameters:
     LoanId:
       name: loanId
@@ -642,16 +727,6 @@ components:
       schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
 
   responses:
-    AuthTokens:
-      description: Authentication tokens.
-      content:
-        application/json:
-          schema:
-            allOf:
-              - { $ref: '#/components/schemas/SuccessEnvelope' }
-              - type: object
-                properties:
-                  data: { $ref: '#/components/schemas/AuthTokens' }
     GenericObject:
       description: Dashboard payload (shape to be defined at implementation).
       content:
@@ -715,6 +790,7 @@ components:
       properties:
         success: { type: boolean, const: true }
         data: {}
+        message: { type: string, examples: [Request completed successfully] }
         requestId: { type: string }
     ErrorResponse:
       type: object
@@ -788,60 +864,134 @@ components:
 
     Role:
       type: string
-      enum: [borrower, lender, auditor, admin]
+      enum: [BORROWER, LENDER, ADMIN, AUDITOR]
     User:
       type: object
-      required: [id, email, name, role]
+      required: [id, email, name, role, status]
       properties:
         id: { $ref: '#/components/schemas/ObjectId' }
         email: { type: string, format: email }
         name: { type: string }
         role: { $ref: '#/components/schemas/Role' }
+        status: { type: string, enum: [ACTIVE, DISABLED] }
         createdAt: { type: string, format: date-time }
     RegisterRequest:
       type: object
+      additionalProperties: false
       required: [email, password, name, role]
       properties:
-        email: { type: string, format: email }
-        password: { type: string, minLength: 8, maxLength: 128, format: password }
+        email: { type: string, format: email, maxLength: 254 }
+        password:
+          type: string
+          minLength: 10
+          maxLength: 128
+          format: password
+          description: At least one letter and one digit.
         name: { type: string, minLength: 1, maxLength: 120 }
         role:
           type: string
-          enum: [borrower, lender, auditor]
-          description: Self-registration excludes `admin`.
+          enum: [BORROWER, LENDER]
+          description: '`ADMIN` and `AUDITOR` accounts are provisioned by an operator, not self-registered.'
     LoginRequest:
       type: object
+      additionalProperties: false
       required: [email, password]
       properties:
         email: { type: string, format: email }
         password: { type: string, format: password }
-    RefreshRequest:
+    ChangePasswordRequest:
       type: object
-      required: [refreshToken]
+      additionalProperties: false
+      required: [currentPassword, newPassword]
       properties:
-        refreshToken: { type: string }
+        currentPassword: { type: string, format: password }
+        newPassword: { type: string, minLength: 10, maxLength: 128, format: password }
     AuthTokens:
       type: object
-      required: [accessToken, refreshToken, expiresIn, user]
+      required: [accessToken, expiresIn, user]
       properties:
-        accessToken: { type: string }
-        refreshToken: { type: string }
-        expiresIn: { type: integer, description: Access token lifetime in seconds. }
+        accessToken: { type: string, description: 'JWT. Send as `Authorization: Bearer <token>`.' }
+        expiresIn: { type: integer, description: 'Access token lifetime in seconds.' }
         user: { $ref: '#/components/schemas/User' }
+    AuthResponse:
+      allOf:
+        - { $ref: '#/components/schemas/SuccessEnvelope' }
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/AuthTokens' }
+    NullDataResponse:
+      type: object
+      required: [success, data, message]
+      properties:
+        success: { type: boolean, const: true }
+        data: { type: 'null' }
+        message: { type: string }
+        requestId: { type: string }
 
     IdentityCredential:
       type: object
-      required: [status]
+      required: [type, version, id, issuer, subject, subjectRole, issuedAt, expiresAt, keyId, status, signature]
+      description: |
+        Everything except `status` is covered by the signature (canonical JSON, keys sorted, no whitespace).
+        `status` is mutable (revocation) and is checked against the server record.
+        This is a UDYAMFLOW demo format, not a W3C Verifiable Credential.
       properties:
-        status: { type: string, enum: [unverified, pending, verified, rejected] }
-        credentialHash: { type: string, description: Hash anchored on-chain. }
-        verifiedAt: { type: string, format: date-time }
-    IdentityVerifyRequest:
+        type: { type: string, const: UdyamflowDemoIdentityCredential }
+        version: { type: integer, const: 1 }
+        id: { type: string, format: uuid }
+        issuer: { type: string }
+        subject: { $ref: '#/components/schemas/ObjectId' }
+        subjectRole: { $ref: '#/components/schemas/Role' }
+        issuedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        keyId: { type: string }
+        status: { type: string, enum: [ACTIVE, REVOKED] }
+        signature: { type: string, description: 'Ed25519 signature, base64url.' }
+    IdentityStatus:
       type: object
-      required: [documentType, documentNumber]
+      required: [hasCredential, verified]
       properties:
-        documentType: { type: string, examples: [AADHAAR, PAN] }
-        documentNumber: { type: string, minLength: 4, maxLength: 64 }
+        hasCredential: { type: boolean }
+        verified: { type: boolean }
+        status: { type: [string, 'null'], enum: [ACTIVE, EXPIRED, REVOKED, null] }
+        credentialId: { type: [string, 'null'], format: uuid }
+        expiresAt: { type: [string, 'null'], format: date-time }
+    IdentityVerifyRequest:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [credentialId]
+          properties:
+            credentialId: { type: string, format: uuid }
+        - type: object
+          additionalProperties: false
+          required: [credential]
+          properties:
+            credential: { $ref: '#/components/schemas/IdentityCredential' }
+    VerificationResult:
+      type: object
+      required: [valid, checks]
+      properties:
+        valid: { type: boolean, description: 'True only when every check passes.' }
+        checks:
+          type: object
+          required: [signature, keyKnown, notExpired, notRevoked, matchesIssuedRecord, subjectRoleCurrent]
+          properties:
+            signature: { type: boolean }
+            keyKnown: { type: boolean }
+            notExpired: { type: boolean }
+            notRevoked: { type: boolean }
+            matchesIssuedRecord: { type: boolean }
+            subjectRoleCurrent: { type: boolean }
+        credentialId: { type: [string, 'null'], format: uuid }
+        proof:
+          type: [object, 'null']
+          properties:
+            algorithm: { type: string, const: Ed25519 }
+            keyId: { type: string }
+            publicKey: { type: string, description: 'Base64 SPKI DER public key.' }
+            canonicalPayloadSha256: { type: string }
+            verifiedAt: { type: string, format: date-time }
 
     LoanStatus:
       type: string

@@ -67,3 +67,34 @@ describe('environment validation', () => {
     expect(out).not.toContain('short-secret');
   });
 });
+
+describe('auth and identity environment', () => {
+  it('parses durations to seconds and applies defaults', () => {
+    const c = loadConfig({ ...validEnv, ACCESS_TOKEN_TTL: '30m', REFRESH_TOKEN_TTL: '2d' });
+    expect(c.ACCESS_TOKEN_TTL).toBe(1800);
+    expect(c.REFRESH_TOKEN_TTL).toBe(172_800);
+    const d = loadConfig(validEnv);
+    expect(d.ACCESS_TOKEN_TTL).toBe(900);
+    expect(d.REFRESH_COOKIE_SAMESITE).toBe('lax');
+  });
+
+  it('rejects invalid durations', () => {
+    expect(issuesFor({ ...validEnv, ACCESS_TOKEN_TTL: '15 minutes' })).toContain('ACCESS_TOKEN_TTL');
+    expect(issuesFor({ ...validEnv, ACCESS_TOKEN_TTL: '10s' })).toContain('ACCESS_TOKEN_TTL');
+    expect(issuesFor({ ...validEnv, REFRESH_TOKEN_TTL: '999d' })).toContain('REFRESH_TOKEN_TTL');
+  });
+
+  it('requires a base64 32-byte IDENTITY_SIGNING_KEY and never echoes it', () => {
+    const { IDENTITY_SIGNING_KEY: _omit, ...without } = validEnv;
+    expect(issuesFor(without)).toContain('IDENTITY_SIGNING_KEY');
+    const bad = 'not-a-valid-seed-value';
+    const out = issuesFor({ ...validEnv, IDENTITY_SIGNING_KEY: bad });
+    expect(out).toContain('IDENTITY_SIGNING_KEY');
+    expect(out).not.toContain(bad);
+    expect(issuesFor({ ...validEnv, IDENTITY_SIGNING_KEY: Buffer.alloc(16).toString('base64') })).toContain('IDENTITY_SIGNING_KEY');
+  });
+
+  it('rejects unknown SameSite values', () => {
+    expect(issuesFor({ ...validEnv, REFRESH_COOKIE_SAMESITE: 'maybe' })).toContain('REFRESH_COOKIE_SAMESITE');
+  });
+});

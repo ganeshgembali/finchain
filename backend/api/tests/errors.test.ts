@@ -56,7 +56,7 @@ describe('central error handler', () => {
   });
 
   it('returns 404 for planned, unimplemented endpoints', async () => {
-    const res = await request(testApp()).post('/api/v1/auth/login').send({});
+    const res = await request(testApp()).get('/api/v1/borrower/dashboard');
     expect(res.status).toBe(404);
   });
 
