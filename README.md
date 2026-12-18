@@ -7,16 +7,16 @@ AI-powered, blockchain-based smart lending and financial trust platform.
 ## Repository layout
 
 ```
-apps/api/          Express + TypeScript backend (this milestone)
-apps/web/          Next.js frontend (built independently, not in this repo yet)
-services/ml/       Python FastAPI ML service (placeholder)
-packages/contracts Hardhat smart contracts (placeholder)
-docs/api-spec.yaml OpenAPI 3.1 contract
+backend/api/         Express + TypeScript backend API
+backend/ml/          Python FastAPI ML service (placeholder)
+backend/blockchain/  Hardhat smart contracts (placeholder)
+frontend/            Next.js frontend (built independently, empty for now)
+docs/api-spec.yaml  OpenAPI 3.1 contract (shared by backend and frontend)
 ```
 
 ## Architecture
 
-Modular monolith. `apps/api/src`:
+Modular monolith. `backend/api/src`:
 
 | Folder | Purpose |
 | --- | --- |
@@ -36,10 +36,12 @@ Every response uses one envelope:
 
 Stack: Node.js 20+ (tested on 24), Express 5, TypeScript (strict), MongoDB/Mongoose, Zod, JWT, Helmet, CORS, express-rate-limit, Pino, Swagger UI, Vitest, Supertest.
 
+Backend and frontend are independent: each has its own dependencies, scripts and `.env`. The only shared artifact is the API contract in `docs/`.
+
 ## Backend setup
 
 ```bash
-cd apps/api
+cd backend/api
 npm install
 cp .env.example .env     # then fill in the values below
 npm run dev              # http://localhost:5000
@@ -116,6 +118,6 @@ Verify: `curl http://localhost:5000/api/v1/health/ready` should report `"databas
 
 ## Future integration
 
-- **Next.js** (`apps/web`, `http://localhost:3000`): already allowed by CORS; use the OpenAPI spec as the contract.
-- **FastAPI ML** (`services/ml`, port 8001): reached through `ML_SERVICE_URL`.
-- **Hardhat** (`packages/contracts`) and **IPFS**: reached through `BLOCKCHAIN_RPC_URL`, `CONTRACT_ADDRESS`, `IPFS_API_URL`, `IPFS_GATEWAY_URL`.
+- **Next.js** (`frontend/`, `http://localhost:3000`): already allowed by CORS; use the OpenAPI spec as the contract.
+- **FastAPI ML** (`backend/ml`, port 8001): reached through `ML_SERVICE_URL`.
+- **Hardhat** (`backend/blockchain`) and **IPFS**: reached through `BLOCKCHAIN_RPC_URL`, `CONTRACT_ADDRESS`, `IPFS_API_URL`, `IPFS_GATEWAY_URL`.
