@@ -14,6 +14,23 @@ import { MongoBorrowerProfileRepository } from './modules/borrowers/repository/b
 import { createBorrowerService } from './modules/borrowers/service/borrower.service.js';
 import { createBorrowerDashboardService } from './modules/borrowers/service/borrowerDashboard.service.js';
 import type { BorrowerProfileRepository } from './modules/borrowers/types/borrower.types.js';
+import { createEthersGateway } from './integrations/blockchain/blockchain.client.js';
+import { blockchainConfigFrom } from './integrations/blockchain/blockchain.config.js';
+import { createBlockchainService } from './integrations/blockchain/blockchain.service.js';
+import type { BlockchainGateway } from './integrations/blockchain/blockchain.types.js';
+import { MongoLoanBlockchainRepository } from './modules/blockchain/repository/loanBlockchainRecord.mongo.repository.js';
+import type { LoanBlockchainRepository } from './modules/blockchain/types/blockchain.types.js';
+import { createMlClient } from './integrations/ml/ml.client.js';
+import type { MlClient } from './integrations/ml/ml.types.js';
+import { MongoRiskAssessmentRepository } from './modules/risk/repository/riskAssessment.mongo.repository.js';
+import { createRiskService } from './modules/risk/service/risk.service.js';
+import type { RiskAssessmentRepository } from './modules/risk/types/risk.types.js';
+import { MongoLoanDecisionRepository } from './modules/decisions/repository/loanDecision.mongo.repository.js';
+import { createDecisionService } from './modules/decisions/service/decision.service.js';
+import type { LoanDecisionRepository } from './modules/decisions/types/decision.types.js';
+import { MongoLenderProfileRepository } from './modules/lenders/repository/lenderProfile.mongo.repository.js';
+import type { LenderProfileRepository } from './modules/lenders/types/lender.types.js';
+import { createLoanSubmissionService } from './modules/loans/service/loanSubmission.service.js';
 import { createLenderService } from './modules/lenders/service/lender.service.js';
 import { MongoLoanProductRepository } from './modules/loanProducts/repository/loanProduct.mongo.repository.js';
 import { createLoanProductService } from './modules/loanProducts/service/loanProduct.service.js';
@@ -31,6 +48,10 @@ export interface Repositories {
   borrowerProfiles: BorrowerProfileRepository;
   loanProducts: LoanProductRepository;
   loans: LoanRepository;
+  riskAssessments: RiskAssessmentRepository;
+  lenderProfiles: LenderProfileRepository;
+  loanDecisions: LoanDecisionRepository;
+  loanBlockchainRecords: LoanBlockchainRepository;
 }
 
 export const createMongoRepositories = (): Repositories => ({
@@ -40,13 +61,30 @@ export const createMongoRepositories = (): Repositories => ({
   borrowerProfiles: new MongoBorrowerProfileRepository(),
   loanProducts: new MongoLoanProductRepository(),
   loans: new MongoLoanRepository(),
+  riskAssessments: new MongoRiskAssessmentRepository(),
+  lenderProfiles: new MongoLenderProfileRepository(),
+  loanDecisions: new MongoLoanDecisionRepository(),
+  loanBlockchainRecords: new MongoLoanBlockchainRepository(),
 });
+
+/**
+ * The contract client when BLOCKCHAIN_ENABLED=true, else null. Construction makes no RPC call;
+ * server.ts runs `checkReadiness()` before listening.
+ */
+export function createBlockchainGateway(config: Config, logger: Logger): BlockchainGateway | null {
+  const cfg = blockchainConfigFrom(config);
+  return cfg ? createEthersGateway(cfg, logger) : null;
+}
 
 export function createContainer(opts: {
   config: Config;
   logger: Logger;
   repositories: Repositories;
   hasher?: PasswordHasher;
+  /** Override the ML client (tests). By default one is built from ML_SERVICE_URL/TOKEN. */
+  mlClient?: MlClient;
+  /** Override the contract client (tests, or a pre-checked one from server.ts). Ignored when disabled. */
+  blockchainGateway?: BlockchainGateway;
 }) {
   const { config, logger, repositories } = opts;
   const tokens = createTokenService(config);
@@ -66,6 +104,8 @@ export function createContainer(opts: {
     tokens,
     hasher: opts.hasher ?? argon2idHasher,
     identity,
+    borrowerProfiles: repositories.borrowerProfiles,
+    lenderProfiles: repositories.lenderProfiles,
     logger,
   });
   const authenticate = createAuthenticate(tokens, repositories.users);
@@ -78,7 +118,49 @@ export function createContainer(opts: {
     profiles: repositories.borrowerProfiles,
   });
   const borrowerDashboard = createBorrowerDashboardService(loans, repositories.borrowerProfiles);
-  const lenders = createLenderService(loans);
+  const blockchain = createBlockchainService({
+    gateway: config.BLOCKCHAIN_ENABLED ? (opts.blockchainGateway ?? createBlockchainGateway(config, logger)) : null,
+    records: repositories.loanBlockchainRecords,
+    loans,
+    risk: repositories.riskAssessments,
+    decisions: repositories.loanDecisions,
+    txTimeoutMs: config.BLOCKCHAIN_TX_TIMEOUT_MS,
+    logger,
+  });
+  const lenders = createLenderService({
+    loans,
+    users: repositories.users,
+    profiles: repositories.borrowerProfiles,
+    risk: repositories.riskAssessments,
+    blockchain,
+  });
+  const decisions = createDecisionService({
+    decisions: repositories.loanDecisions,
+    loans,
+    maxApprovalAmount: config.LENDER_MAX_APPROVAL_AMOUNT,
+    recordOnChain: blockchain.recordLenderDecision,
+    logger,
+  });
+
+  const mlClient: MlClient | undefined =
+    opts.mlClient ??
+    (config.ML_SERVICE_TOKEN
+      ? createMlClient({
+          baseUrl: config.ML_SERVICE_URL,
+          token: config.ML_SERVICE_TOKEN,
+          timeoutMs: config.ML_TIMEOUT_MS,
+          logger,
+        })
+      : undefined);
+  const risk = createRiskService({
+    risk: repositories.riskAssessments,
+    loans,
+    ml: mlClient,
+    recommendation: config,
+    anchor: blockchain.anchorLoanApplication,
+    logger,
+  });
+  const loanSubmission = createLoanSubmissionService(loans, risk);
 
   return {
     config,
@@ -93,6 +175,10 @@ export function createContainer(opts: {
     loanProducts,
     loans,
     lenders,
+    risk,
+    decisions,
+    blockchain,
+    loanSubmission,
   };
 }
 

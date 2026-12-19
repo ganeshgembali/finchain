@@ -1,11 +1,18 @@
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
-import { PASSWORD, testApp, uniqueEmail } from './helpers.js';
+import { PASSWORD, lenderFields, testApp, uniqueEmail, validProfile } from './helpers.js';
 
 const register = (app: ReturnType<typeof testApp>, body: Record<string, unknown> = {}) =>
   request(app)
     .post('/api/v1/auth/register')
-    .send({ email: uniqueEmail(), password: PASSWORD, name: 'Demo User', role: 'BORROWER', ...body });
+    .send({
+      email: uniqueEmail(),
+      password: PASSWORD,
+      name: 'Demo User',
+      role: 'BORROWER',
+      ...(body.role === 'LENDER' ? lenderFields : validProfile),
+      ...body,
+    });
 
 const cookieOf = (res: request.Response) =>
   (res.headers['set-cookie'] as unknown as string[] | undefined)?.find((c) =>
@@ -191,7 +198,7 @@ describe('GET /auth/me and access tokens', () => {
   it('does not accept a refresh token as an access token', async () => {
     const app = testApp();
     const agent = request.agent(app);
-    const reg = await agent.post('/api/v1/auth/register').send({ email: uniqueEmail(), password: PASSWORD, name: 'A', role: 'BORROWER' });
+    const reg = await agent.post('/api/v1/auth/register').send({ email: uniqueEmail(), password: PASSWORD, name: 'A', role: 'BORROWER', ...validProfile });
     const refreshJwt = /udyamflow_refresh=([^;]+)/.exec(cookieOf(reg)!)![1]!;
     const res = await request(app).get('/api/v1/auth/me').set('Authorization', `Bearer ${refreshJwt}`);
     expect(res.status).toBe(401);
@@ -226,7 +233,7 @@ describe('refresh token rotation and logout', () => {
   const setup = async () => {
     const app = testApp();
     const agent = request.agent(app);
-    const reg = await agent.post('/api/v1/auth/register').send({ email: uniqueEmail(), password: PASSWORD, name: 'A', role: 'BORROWER' });
+    const reg = await agent.post('/api/v1/auth/register').send({ email: uniqueEmail(), password: PASSWORD, name: 'A', role: 'BORROWER', ...validProfile });
     return { app, agent, reg, cookie: cookieOf(reg)!.split(';')[0]! };
   };
 

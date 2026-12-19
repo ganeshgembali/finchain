@@ -1,14 +1,17 @@
-import { DuplicateKeyError, isMongoDuplicateKey } from '../../../shared/errors.js';
+import { DuplicateKeyError, duplicateKeyField, isMongoDuplicateKey } from '../../../shared/errors.js';
 import { UserModel } from '../model/user.model.js';
 import type { NewUser, User, UserRepository } from '../types/user.types.js';
 
 interface UserRow {
   _id: { toString(): string };
   email: string;
+  mobile?: string | null;
   name: string;
   passwordHash: string;
   role: User['role'];
   status: User['status'];
+  dateOfBirth?: string | null;
+  consents?: User['consents'];
   failedLoginAttempts?: number;
   lockUntil?: Date | null;
   passwordChangedAt: Date;
@@ -20,10 +23,19 @@ interface UserRow {
 const toUser = (r: UserRow): User => ({
   id: r._id.toString(),
   email: r.email,
+  mobile: r.mobile ?? null,
   name: r.name,
   passwordHash: r.passwordHash,
   role: r.role,
   status: r.status,
+  dateOfBirth: r.dateOfBirth ?? null,
+  consents: r.consents
+    ? {
+        privacyNotice: r.consents.privacyNotice,
+        identityVerification: r.consents.identityVerification,
+        recordedAt: r.consents.recordedAt,
+      }
+    : null,
   failedLoginAttempts: r.failedLoginAttempts ?? 0,
   lockUntil: r.lockUntil ?? null,
   passwordChangedAt: r.passwordChangedAt,
@@ -35,10 +47,26 @@ const toUser = (r: UserRow): User => ({
 export class MongoUserRepository implements UserRepository {
   async create(data: NewUser): Promise<User> {
     try {
-      const doc = await UserModel.create(data);
+      // Optional fields are left out entirely when absent (sparse index on mobile).
+      const { mobile, dateOfBirth, consents, ...rest } = data;
+      const doc = await UserModel.create({
+        ...rest,
+        ...(mobile ? { mobile } : {}),
+        ...(dateOfBirth ? { dateOfBirth } : {}),
+        ...(consents ? { consents } : {}),
+      });
       return toUser(doc.toObject() as unknown as UserRow);
     } catch (err) {
-      if (isMongoDuplicateKey(err)) throw new DuplicateKeyError('email');
+      if (isMongoDuplicateKey(err)) {
+        // Error details differ between servers (MongoDB names the index; others may not),
+        // so confirm which unique value actually exists.
+        let field = duplicateKeyField(err, ['mobile', 'email'], '');
+        if (!field) {
+          const emailTaken = await UserModel.exists({ email: data.email.toLowerCase() });
+          field = emailTaken || !data.mobile ? 'email' : 'mobile';
+        }
+        throw new DuplicateKeyError(field);
+      }
       throw err;
     }
   }
@@ -47,6 +75,17 @@ export class MongoUserRepository implements UserRepository {
     if (!/^[a-f0-9]{24}$/i.test(id)) return null;
     const row = await UserModel.findById(id).lean<UserRow>();
     return row ? toUser(row) : null;
+  }
+
+  async findManyByIds(ids: string[]): Promise<User[]> {
+    const valid = ids.filter((id) => /^[a-f0-9]{24}$/i.test(id));
+    if (!valid.length) return [];
+    const rows = await UserModel.find({ _id: { $in: valid } }).lean<UserRow[]>();
+    return rows.map(toUser);
+  }
+
+  async deleteById(id: string): Promise<void> {
+    if (/^[a-f0-9]{24}$/i.test(id)) await UserModel.deleteOne({ _id: id });
   }
 
   async findByEmail(email: string): Promise<User | null> {

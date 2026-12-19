@@ -11,6 +11,8 @@ import {
 const VALID: [LoanStatus, LoanStatus][] = [
   ['DRAFT', 'SUBMITTED'],
   ['SUBMITTED', 'ASSESSED'],
+  // Manual-review route when the model cannot score the application (assessment NEEDS_REVIEW).
+  ['SUBMITTED', 'PENDING_LENDER_DECISION'],
   ['ASSESSED', 'PENDING_LENDER_DECISION'],
   ['PENDING_LENDER_DECISION', 'APPROVED'],
   ['PENDING_LENDER_DECISION', 'REJECTED'],
@@ -68,7 +70,7 @@ describe('loan state machine', () => {
       const err = e as AppError;
       expect(err.statusCode).toBe(409);
       expect(err.code).toBe('INVALID_STATE_TRANSITION');
-      expect(err.details).toMatchObject({ from: 'SUBMITTED', to: 'APPROVED', allowed: ['ASSESSED'] });
+      expect(err.details).toMatchObject({ from: 'SUBMITTED', to: 'APPROVED', allowed: ['ASSESSED', 'PENDING_LENDER_DECISION'] });
     }
   });
 });

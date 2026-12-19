@@ -36,6 +36,13 @@ const envSchema = z
     REFRESH_TOKEN_TTL: duration('7d', 3600, 90 * 86_400),
     REFRESH_COOKIE_SAMESITE: z.enum(['lax', 'strict', 'none']).default('lax'),
     AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
+    ML_SERVICE_TOKEN: z.preprocess(emptyToUndefined, z.string().min(16, 'must be at least 16 characters').optional()),
+    ML_TIMEOUT_MS: z.coerce.number().int().min(200).max(30_000).default(5000),
+    // HACKATHON_DEMO_POLICY for the recommended loan amount (not a banking or regulatory rule).
+    RECOMMENDATION_MAX_INSTALLMENT_RATIO: z.coerce.number().gt(0).max(1).default(0.5),
+    RECOMMENDATION_MEDIUM_RISK_FACTOR: z.coerce.number().gt(0).max(1).default(0.75),
+    // Optional absolute ceiling for any approved amount (whole INR). Empty means none.
+    LENDER_MAX_APPROVAL_AMOUNT: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().optional()),
     IDENTITY_SIGNING_KEY: z
       .string({ error: 'IDENTITY_SIGNING_KEY is required' })
       .refine(
@@ -52,7 +59,28 @@ const envSchema = z
     ML_SERVICE_URL: z.preprocess(emptyToUndefined, z.url().default('http://localhost:8001')),
     IPFS_API_URL: optionalUrl,
     IPFS_GATEWAY_URL: optionalUrl,
+    // Blockchain audit trail (LoanAuditRegistry). Off by default: the API then never calls an RPC.
+    BLOCKCHAIN_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((v) => v === 'true'),
     BLOCKCHAIN_RPC_URL: optionalUrl,
+    BLOCKCHAIN_CHAIN_ID: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().optional()),
+    BLOCKCHAIN_CONTRACT_ADDRESS: z.preprocess(
+      emptyToUndefined,
+      z.string().regex(/^0x[a-fA-F0-9]{40}$/, 'must be a 0x-prefixed 40-hex-character address').optional(),
+    ),
+    // Never logged or echoed (validation messages name the variable only).
+    BLOCKCHAIN_RELAYER_PRIVATE_KEY: z.preprocess(
+      emptyToUndefined,
+      z.string().regex(/^0x[a-fA-F0-9]{64}$/, 'must be a 0x-prefixed 32-byte hex private key').optional(),
+    ),
+    BLOCKCHAIN_OWNER_ADDRESS: z.preprocess(
+      emptyToUndefined,
+      z.string().regex(/^0x[a-fA-F0-9]{40}$/, 'must be a 0x-prefixed 40-hex-character address').optional(),
+    ),
+    BLOCKCHAIN_CONFIRMATIONS: z.coerce.number().int().min(1).max(64).default(1),
+    BLOCKCHAIN_TX_TIMEOUT_MS: z.coerce.number().int().min(1000).max(600_000).default(60_000),
     CONTRACT_ADDRESS: z.preprocess(
       emptyToUndefined,
       z
@@ -71,6 +99,17 @@ const envSchema = z
   .refine((e) => e.JWT_ACCESS_SECRET !== e.JWT_REFRESH_SECRET, {
     path: ['JWT_REFRESH_SECRET'],
     message: 'must differ from JWT_ACCESS_SECRET',
+  })
+  .superRefine((e, ctx) => {
+    if (!e.BLOCKCHAIN_ENABLED) return;
+    for (const key of [
+      'BLOCKCHAIN_RPC_URL',
+      'BLOCKCHAIN_CHAIN_ID',
+      'BLOCKCHAIN_CONTRACT_ADDRESS',
+      'BLOCKCHAIN_RELAYER_PRIVATE_KEY',
+    ] as const) {
+      if (e[key] === undefined) ctx.addIssue({ code: 'custom', path: [key], message: 'is required when BLOCKCHAIN_ENABLED=true' });
+    }
   });
 
 export type Config = Omit<z.infer<typeof envSchema>, 'FRONTEND_ORIGIN' | 'LOG_LEVEL'> & {
