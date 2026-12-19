@@ -12,12 +12,34 @@ import { createContainer, createMongoRepositories } from '../container.js';
 import { connectDatabase, disconnectDatabase } from '../database/mongo.js';
 import { password as passwordSchema } from '../modules/auth/validation/auth.validation.js';
 import type { LoanProductFields } from '../modules/loanProducts/types/loanProduct.types.js';
-import type { Role } from '../modules/users/types/user.types.js';
+import type { RegisterInput } from '../modules/auth/service/auth.service.js';
 import { createLogger } from '../utils/logger.js';
 
-const DEMO_USERS: { email: string; name: string; role: Role }[] = [
-  { email: 'borrower@demo.udyamflow.test', name: 'Demo Borrower', role: 'BORROWER' },
-  { email: 'lender@demo.udyamflow.test', name: 'Demo Lender', role: 'LENDER' },
+const DEMO_USERS: Omit<RegisterInput, 'password'>[] = [
+  {
+    email: 'borrower@demo.udyamflow.test',
+    name: 'Demo Borrower',
+    role: 'BORROWER',
+    mobile: '9000000001',
+    // Synthetic business. Estimated cash flow = 150000 - 105000 = ₹45,000 per month.
+    borrowerProfile: {
+      businessName: 'Demo Traders',
+      businessType: 'PROPRIETORSHIP',
+      yearsOperating: 3,
+      monthlyRevenue: 150_000,
+      monthlyBusinessExpenses: 105_000,
+      existingMonthlyEmi: 5_000,
+      city: 'Vijayawada',
+      state: 'Andhra Pradesh',
+    },
+  },
+  {
+    email: 'lender@demo.udyamflow.test',
+    name: 'Demo Lender',
+    role: 'LENDER',
+    mobile: '9000000002',
+    lenderProfile: { institutionName: 'Demo Finance' },
+  },
   { email: 'admin@demo.udyamflow.test', name: 'Demo Admin', role: 'ADMIN' },
   { email: 'auditor@demo.udyamflow.test', name: 'Demo Auditor', role: 'AUDITOR' },
 ];

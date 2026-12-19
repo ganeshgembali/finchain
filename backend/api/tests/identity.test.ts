@@ -4,13 +4,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { canonicalize } from '../src/shared/canonical.js';
 import { createKeyring } from '../src/modules/identity/service/keyring.js';
 import { PASSWORD, randomSeed, testApp, uniqueEmail } from './helpers.js';
+import { lenderFields, validProfile } from './helpers.js';
 
 type App = ReturnType<typeof testApp>;
 
 async function user(app: App, role: 'BORROWER' | 'LENDER' = 'BORROWER') {
   const res = await request(app)
     .post('/api/v1/auth/register')
-    .send({ email: uniqueEmail(), password: PASSWORD, name: 'Demo', role });
+    .send({ email: uniqueEmail(), password: PASSWORD, name: 'Demo', role, ...(role === 'LENDER' ? lenderFields : validProfile) });
   return { token: res.body.data.accessToken as string, id: res.body.data.user.id as string };
 }
 

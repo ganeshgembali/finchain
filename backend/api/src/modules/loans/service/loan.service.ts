@@ -5,6 +5,8 @@ import type { LoanProduct, LoanProductRepository } from '../../loanProducts/type
 import type { Role } from '../../users/types/user.types.js';
 import {
   ACTIVE_STATUSES,
+  cibilFrom,
+  type AssessmentStatus,
   PENDING_STATUSES,
   isVisibleToLender,
   toLoanDto,
@@ -74,6 +76,19 @@ export function createLoanService(deps: LoanServiceDeps) {
       if (!profile) {
         throw new AppError(422, 'PROFILE_REQUIRED', 'Create your borrower profile before applying for a loan');
       }
+      // Profiles created before the business-profile schema lack the financial fields.
+      if (
+        [profile.monthlyRevenue, profile.monthlyBusinessExpenses, profile.existingMonthlyEmi].some(
+          (v) => typeof v !== 'number',
+        )
+      ) {
+        throw new AppError(
+          422,
+          'PROFILE_INCOMPLETE',
+          'Add monthlyRevenue, monthlyBusinessExpenses and existingMonthlyEmi to your profile before applying',
+        );
+      }
+      const cashFlow = profile.monthlyRevenue - profile.monthlyBusinessExpenses;
       const product = await products.findByProductId(input.productId);
       if (!product) throw AppError.notFound('Loan product not found');
       if (product.status !== 'ACTIVE') {
@@ -112,11 +127,20 @@ export function createLoanService(deps: LoanServiceDeps) {
             tenureMonths: input.tenureMonths,
             status: 'SUBMITTED',
             // Snapshot of the profile at submission time, so later edits do not rewrite history.
-            monthlyIncome: profile.monthlyIncome,
-            existingMonthlyObligations: profile.existingMonthlyObligations,
-            repaymentHistoryScore: profile.repaymentHistoryScore,
-            incomeStability: profile.incomeStability,
-            cashFlowVariability: profile.cashFlowVariability,
+            financialSnapshot: {
+              monthlyRevenue: profile.monthlyRevenue,
+              monthlyBusinessExpenses: profile.monthlyBusinessExpenses,
+              existingMonthlyEmi: profile.existingMonthlyEmi,
+              estimatedMonthlyCashFlow: cashFlow,
+            },
+            // ML inputs. monthlyIncome is an estimated business cash flow, not verified income.
+            monthlyIncome: cashFlow >= 1 ? cashFlow : null,
+            existingMonthlyObligations: profile.existingMonthlyEmi,
+            // No repayment records exist yet, and one profile snapshot is not a time series.
+            repaymentHistoryScore: null,
+            incomeStability: null,
+            cashFlowVariability: null,
+            cibil: cibilFrom(input.cibilScore),
           });
           return toLoanDto(loan, product);
         } catch (err) {
@@ -172,6 +196,18 @@ export function createLoanService(deps: LoanServiceDeps) {
       }
       return updated;
     },
+
+    /** Records assessment metadata (no status change). Internal use by the risk service. */
+    async setAssessment(loanId: string, status: AssessmentStatus, message: string | null): Promise<void> {
+      await loans.setAssessment(loanId, status, message);
+    },
+
+    /** Loan without access checks. Internal use only (services that already checked access). */
+    async findRaw(loanId: string): Promise<LoanApplication | null> {
+      return loans.findById(loanId);
+    },
+
+    toDtos,
 
     async summarize(filter: LoanFilter): Promise<LoanSummary> {
       return loans.summarize(filter);

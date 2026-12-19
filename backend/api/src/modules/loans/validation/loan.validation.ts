@@ -4,8 +4,8 @@ import { paginationQuery } from '../../../shared/pagination.js';
 import { LOAN_SORT_FIELDS, LOAN_STATUSES } from '../types/loan.types.js';
 
 /**
- * Only these four fields are accepted. Borrower id, status, risk data, decisions and
- * financial figures are set by the backend (financials are snapshotted from the profile).
+ * Only these fields are accepted. Borrower id, status, risk data, recommendations, decisions
+ * and financial figures are set by the backend (financials are snapshotted from the profile).
  */
 export const createLoanBody = z
   .object({
@@ -17,6 +17,14 @@ export const createLoanBody = z
     requestedAmount: inrAmount(1),
     purpose: z.string().trim().min(3).max(500),
     tenureMonths: z.number({ error: 'must be a number' }).int('must be a whole number').min(1).max(120),
+    /** Optional, borrower-provided, unverified. null or absent means "not provided". 0 is invalid. */
+    cibilScore: z
+      .number({ error: 'must be a number or null' })
+      .int('must be a whole number')
+      .min(300, 'must be between 300 and 900')
+      .max(900, 'must be between 300 and 900')
+      .nullable()
+      .optional(),
   })
   .strict();
 
