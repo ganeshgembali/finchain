@@ -4,6 +4,7 @@
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import SignOutButton from "../auth/SignOutButton";
 
 import {
   Activity,
@@ -272,7 +273,7 @@ export default function AdminDashboardShell({
 
             <div className="grid h-9 w-9 place-items-center border border-[#D8C9A8] bg-[#F2EDE4] font-display text-[12px] font-semibold text-[#9A742F]">
               {(userName?.trim().charAt(0) || "A").toUpperCase()}
-            </div>
+            </div>\n            <SignOutButton compact />
           </div>
         </header>
 

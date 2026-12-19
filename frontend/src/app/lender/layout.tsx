@@ -1,28 +1,18 @@
+"use client";
 
-import { redirect } from "next/navigation";
+import type { ReactNode } from "react";
 import LenderDashboardShell from "../../components/dashboard/LenderDashboardShell";
-import { getAuthenticatedUser } from "../../lib/auth/server";
+import ProtectedRoute from "../../components/auth/ProtectedRoute";
+import { useAuth } from "../../components/auth/AuthProvider";
 
-export const instant = false;
-
-export default async function LenderLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
-  const user = await getAuthenticatedUser();
-
-  if (!user) {
-    redirect("/login");
-  }
-
-  if (user.role !== "lender") {
-    redirect("/dashboard");
-  }
+export default function LenderLayout({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
 
   return (
-    <LenderDashboardShell userName={user.name}>
-      {children}
-    </LenderDashboardShell>
+    <ProtectedRoute requiredRole="LENDER">
+      <LenderDashboardShell userName={user?.name}>
+        {children}
+      </LenderDashboardShell>
+    </ProtectedRoute>
   );
 }

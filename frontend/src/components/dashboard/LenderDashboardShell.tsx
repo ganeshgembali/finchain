@@ -4,16 +4,16 @@
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import SignOutButton from "../auth/SignOutButton";
 
 import {
   ChevronRight,
-  FileCheck2,
   Files,
   LayoutDashboard,
   Landmark,
   Menu,
   PanelLeftClose,
-  WalletCards,
+  Clock3,
   X,
 } from "lucide-react";
 
@@ -37,24 +37,24 @@ const navigation = [
     label: "APPLICATIONS",
     items: [
       {
-        title: "All applications",
+        title: "Application review",
         href: "/lender/applications",
         icon: Files,
       },
     ],
   },
   {
-    label: "LOAN MANAGEMENT",
+    label: "WORKFLOW STATUS",
     items: [
       {
-        title: "Disbursements",
+        title: "Disbursements not enabled",
         href: "/lender/disbursements",
-        icon: WalletCards,
+        icon: Clock3,
       },
       {
-        title: "Repayments",
+        title: "Repayments not enabled",
         href: "/lender/repayments",
-        icon: FileCheck2,
+        icon: Clock3,
       },
     ],
   },
@@ -275,6 +275,7 @@ export default function LenderDashboardShell({
             <div className="grid h-9 w-9 place-items-center border border-[#D8C9A8] bg-[#F2EDE4] font-display text-[12px] font-semibold text-[#9A742F]">
               {(userName?.trim().charAt(0) || "L").toUpperCase()}
             </div>
+            <SignOutButton compact />
           </div>
 
         </header>

@@ -1,26 +1,18 @@
+"use client";
 
-import { redirect } from "next/navigation";
+import type { ReactNode } from "react";
 import AdminDashboardShell from "../../components/dashboard/AdminDashboardShell";
-import { getAuthenticatedUser } from "../../lib/auth/server";
+import ProtectedRoute from "../../components/auth/ProtectedRoute";
+import { useAuth } from "../../components/auth/AuthProvider";
 
-export default async function AdminLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
-  const user = await getAuthenticatedUser();
-
-  if (!user) {
-    redirect("/login");
-  }
-
-  if (user.role !== "admin") {
-    redirect("/dashboard");
-  }
+export default function AdminLayout({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
 
   return (
-    <AdminDashboardShell userName={user.name}>
-      {children}
-    </AdminDashboardShell>
+    <ProtectedRoute requiredRole="ADMIN">
+      <AdminDashboardShell userName={user?.name}>
+        {children}
+      </AdminDashboardShell>
+    </ProtectedRoute>
   );
 }

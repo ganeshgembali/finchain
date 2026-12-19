@@ -1,7 +1,12 @@
 
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
+import { useAuth } from "../../components/auth/AuthProvider";
+import { getAuthErrorMessage } from "../../lib/auth/client";
+import { getDashboardPath } from "../../lib/auth/routes";
+import { DEMO_ACCOUNTS, DEMO_AUTH_ENABLED } from "../../lib/auth/demo-auth";
 import Link from "next/link";
 import Navbar from "../../components/Navbar";
 
@@ -20,18 +25,32 @@ import {
 export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [formMessage, setFormMessage] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const router = useRouter();
+  const { login } = useAuth();
+  const emailInputRef = useRef<HTMLInputElement>(null);
+  const passwordInputRef = useRef<HTMLInputElement>(null);
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isSubmitting) return;
 
-    // TODO: Connect to POST /auth/login.
-    // Send only email and password.
-    // Backend authenticates the user and determines their role.
-    // Redirect based on the verified role returned by the backend.
+    const formData = new FormData(event.currentTarget);
+    const email = String(formData.get("email") ?? "").trim().toLowerCase();
+    const password = String(formData.get("password") ?? "");
 
-    setFormMessage(
-      "Authentication is not connected yet. Connect your backend login API to enable sign-in."
-    );
+    setFormMessage("");
+    setIsSubmitting(true);
+
+    try {
+      const session = await login(email, password);
+      router.replace(getDashboardPath(session.user.role));
+      router.refresh();
+    } catch (error) {
+      setFormMessage(getAuthErrorMessage(error));
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
   return (
@@ -215,6 +234,7 @@ export default function LoginPage() {
                   <input
                     id="email"
                     name="email"
+                    ref={emailInputRef}
                     type="email"
                     autoComplete="email"
                     placeholder="name@company.com"
@@ -251,6 +271,7 @@ export default function LoginPage() {
                     <input
                       id="password"
                       name="password"
+                      ref={passwordInputRef}
                       type={showPassword ? "text" : "password"}
                       autoComplete="current-password"
                       placeholder="Enter your password"
@@ -285,7 +306,7 @@ export default function LoginPage() {
 
                 {formMessage && (
                   <div
-                    role="status"
+                    role="alert"
                     aria-live="polite"
                     className="border border-[#E5DED2] bg-[#F5F1E9] p-3 text-[11px] leading-5 text-[#596477]"
                   >
@@ -297,17 +318,54 @@ export default function LoginPage() {
 
                 <button
                   type="submit"
-                  className="group flex h-[50px] w-full items-center justify-center gap-3 bg-[#0B162C] px-5 text-[12px] font-bold text-white transition-all hover:bg-[#1A2D4C]"
+                  disabled={isSubmitting}
+                  className="group flex h-[50px] w-full items-center justify-center gap-3 bg-[#0B162C] px-5 text-[12px] font-bold text-white transition-all hover:bg-[#1A2D4C] disabled:cursor-not-allowed disabled:opacity-65"
                 >
-                  Sign in
+                  {isSubmitting ? "Signing in..." : "Sign in"}
 
-                  <ArrowRight
-                    size={16}
-                    className="transition-transform group-hover:translate-x-1"
-                  />
+                  {!isSubmitting && (
+                    <ArrowRight
+                      size={16}
+                      className="transition-transform group-hover:translate-x-1"
+                    />
+                  )}
                 </button>
 
               </form>
+
+              {DEMO_AUTH_ENABLED && (
+                <section className="mt-6 border border-[#E5DED2] bg-[#FCF9F4] p-4" aria-label="Demo login accounts">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] font-bold uppercase tracking-[.14em] text-[#806126]">
+                      Demo access
+                    </p>
+                    <span className="border border-[#E5DED2] bg-white px-2 py-1 text-[9px] font-semibold uppercase tracking-wider text-[#8992A1]">
+                      Local testing only
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] leading-5 text-[#697386]">
+                    Select a role to fill its sample credentials.
+                  </p>
+                  <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {DEMO_ACCOUNTS.map((account) => (
+                      <button
+                        key={account.role}
+                        type="button"
+                        onClick={() => {
+                          if (emailInputRef.current) emailInputRef.current.value = account.email;
+                          if (passwordInputRef.current) passwordInputRef.current.value = account.password;
+                          setFormMessage("");
+                        }}
+                        className="flex min-w-0 flex-col items-start border border-[#E5DED2] bg-white px-3 py-2.5 text-left transition hover:border-[#C59B43] hover:bg-[#F8F5EF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C59B43]"
+                      >
+                        <span className="text-[11px] font-bold text-[#0B162C]">{account.label}</span>
+                        <span className="mt-1 w-full truncate text-[10px] text-[#697386]">{account.email}</span>
+                        <span className="mt-0.5 text-[10px] font-medium text-[#9A742F]">{account.password}</span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
 
               {/* Registration */}
 
