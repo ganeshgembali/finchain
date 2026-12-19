@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Activity, ArrowLeft, ArrowRight, FileText, LoaderCircle, RefreshCw, ShieldCheck } from "lucide-react";
 import { useAuth } from "../../../components/auth/AuthProvider";
-import { getBorrowerWorkspace, isLocalOnlyLoan, mergeLoanRecords } from "../../../lib/borrower/workspace";
+import { getBorrowerWorkspace } from "../../../lib/borrower/workspace";
 import {
   getLoans,
   getLoan,
@@ -38,9 +38,10 @@ export default function BorrowerLoansPage() {
     if (!isDemoSession) {
       try {
         const result = await getLoans(authorizedFetch, { page: 1, limit: 100, sortBy: "applicationDate", order: "desc" });
-        if (result.data.length) records = mergeLoanRecords(result.data, local.filter(isLocalOnlyLoan));
+        // The API list is authoritative for real accounts, even when it is empty.
+        records = result.data;
       } catch {
-        records = local;
+        records = local; // last backend-loaded loans only (see getBorrowerWorkspace)
       }
     }
     setLoans(records);

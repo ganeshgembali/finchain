@@ -68,7 +68,33 @@ export const borrowerProducts: LoanProduct[] = [
 
 const daysAgo = (days: number) => new Date(Date.now() - days * 86400000).toISOString();
 
+/** Demo-auth users (NEXT_PUBLIC_ENABLE_DEMO_AUTH) have ids like "demo-borrower-001". */
+export function isDemoUserKey(userKey: string): boolean {
+  return userKey.startsWith("demo-");
+}
+
+/** Loans saved by the backend have MongoDB ObjectId ids; sample and local-only records do not. */
+export function isBackendLoan(loan: LoanRecord): boolean {
+  return typeof loan.id === "string" && /^[a-f0-9]{24}$/i.test(loan.id) && loan._localOnly !== true;
+}
+
+/** Real accounts start empty: their profile and loans come from the API, never from sample data. */
+function makeEmptyWorkspace(userKey: string): BorrowerWorkspace {
+  const profile: BorrowerProfile = {
+    id: "",
+    userId: userKey,
+    businessName: "",
+    businessType: "",
+    monthlyRevenue: 0,
+    monthlyBusinessExpenses: 0,
+    existingMonthlyEmi: 0,
+    estimatedMonthlyCashFlow: 0,
+  };
+  return { profile, loans: [], documents: [], repayments: [], updatedAt: new Date().toISOString() };
+}
+
 function makeDefaultWorkspace(userKey: string): BorrowerWorkspace {
+  if (!isDemoUserKey(userKey)) return makeEmptyWorkspace(userKey);
   const profile: BorrowerProfile = {
     id: `profile-${userKey}`,
     userId: userKey,
@@ -168,6 +194,19 @@ export function getBorrowerWorkspace(userKey: string): BorrowerWorkspace {
       return fallback;
     }
     const parsed = JSON.parse(raw) as Partial<BorrowerWorkspace>;
+    if (!isDemoUserKey(userKey)) {
+      // Earlier builds seeded every account with sample loans and could save local-only
+      // "submitted" loans that never reached the backend. Real accounts keep only backend records.
+      const storedProfile = parsed.profile as BorrowerProfile | undefined;
+      return {
+        ...fallback,
+        ...parsed,
+        profile: storedProfile && !String(storedProfile.id || "").startsWith("profile-") ? storedProfile : fallback.profile,
+        loans: Array.isArray(parsed.loans) ? parsed.loans.filter(isBackendLoan) : [],
+        documents: Array.isArray(parsed.documents) ? parsed.documents : [],
+        repayments: Array.isArray(parsed.repayments) ? parsed.repayments : [],
+      };
+    }
     return {
       ...fallback,
       ...parsed,

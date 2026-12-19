@@ -6,8 +6,6 @@ import type { AuthorizedFetch } from "../api/udyamflow";
 import type { AuthUser } from "../auth/client";
 import {
   getBorrowerWorkspace,
-  isLocalOnlyLoan,
-  mergeLoanRecords,
   saveBorrowerWorkspace,
   type BorrowerWorkspace,
 } from "./workspace";
@@ -39,19 +37,21 @@ export function useBorrowerWorkspace(
       const dashboard = dashboardResult.status === "fulfilled" ? dashboardResult.value.data : null;
       const dashboardLoans = dashboard && Array.isArray(dashboard.recentApplications) ? dashboard.recentApplications as import("../api/udyamflow").LoanRecord[] : [];
       const profile = profileResult.status === "fulfilled" ? profileResult.value.data : latest.profile;
-      const localOnlyLoans = latest.loans.filter(isLocalOnlyLoan);
+      // The API is the source of truth for a real account, including an empty list. If it
+      // cannot be reached, show the last backend-loaded loans (never sample or local-only ones).
       const loans = loansResult.status === "fulfilled"
-        ? loansResult.value.data.length
-          ? mergeLoanRecords(loansResult.value.data, localOnlyLoans)
-          : dashboardLoans.length ? mergeLoanRecords(dashboardLoans, localOnlyLoans) : latest.loans
-        : dashboardLoans.length ? mergeLoanRecords(dashboardLoans, localOnlyLoans) : latest.loans;
+        ? loansResult.value.data
+        : dashboardLoans.length ? dashboardLoans : latest.loans;
       const next = { ...latest, profile, loans };
       saveBorrowerWorkspace(userKey, next);
       setWorkspace(next);
       setSummary(dashboard);
       const failures = [profileResult, loansResult, dashboardResult].filter((item) => item.status === "rejected");
       if (failures.length === 3) {
-        setError("Your saved workspace is available. The latest account details could not be reached.");
+        setError("The UdyamFlow API could not be reached. Showing the applications loaded last time.");
+      } else if (loansResult.status === "rejected") {
+        const reason = loansResult.reason instanceof Error ? loansResult.reason.message : "Request failed.";
+        setError(`Your applications could not be loaded from the server. ${reason}`);
       }
     }
     setLoading(false);
