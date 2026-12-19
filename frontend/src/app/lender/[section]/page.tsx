@@ -27,7 +27,7 @@ const sections = {
   disbursements: {
     title: "Progressive disbursements",
     description:
-      "Manage approved loan structures, review tranche conditions and process authorised disbursements.",
+      "Disbursement and tranche execution are not exposed by the current backend contract. This route is a navigation placeholder only; it does not process or simulate fund movement.",
     icon: WalletCards,
     features: [
       "Initial tranche tracking",
@@ -39,7 +39,7 @@ const sections = {
   repayments: {
     title: "Repayment monitoring",
     description:
-      "Monitor repayment schedules, completed instalments and outstanding loan obligations.",
+      "Repayment schedules, collections and outstanding instalments are not exposed by the current backend contract. This route does not display simulated repayment records.",
     icon: CalendarCheck,
     features: [
       "Repayment schedules",
@@ -89,7 +89,7 @@ export default async function LenderSectionPage({
 
       <div className="mt-9 border border-[#E5DED2] bg-white p-6 sm:p-8">
         <p className="text-[10px] font-bold uppercase tracking-[.15em] text-[#9A742F]">
-          Planned workspace capabilities
+          Planned capabilities · not connected
         </p>
 
         <div className="mt-6 grid gap-3 sm:grid-cols-2">
@@ -111,9 +111,7 @@ export default async function LenderSectionPage({
 
         <div className="mt-7 border-t border-[#E5DED2] pt-6">
           <p className="text-[12px] leading-6 text-[#697386]">
-            This is a workspace placeholder. Its data tables,
-            filters and operational workflows will be implemented
-            separately and connected to the lender API.
+            The current API supports lender dashboards, application review and lender decisions. It does not expose disbursement or repayment routes. No backend request is made from this page and no funds are moved.
           </p>
 
           <Link
