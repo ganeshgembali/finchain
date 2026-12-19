@@ -18,10 +18,14 @@ import {
 import { useAuth } from "../../../components/auth/AuthProvider";
 import { getDemoLenderApplications, recordDemoLenderDecision } from "../../../lib/lender/demo-portfolio";
 import {
+  assessLoan,
   decideLoan,
   getLenderApplications,
+  PENDING_LOAN_STATUSES,
   type LoanRecord,
 } from "../../../lib/api/udyamflow";
+
+const isPendingStatus = (status: string) => (PENDING_LOAN_STATUSES as readonly string[]).includes(status);
 
 const PAGE_SIZE = 25;
 const money = (value: number) => new Intl.NumberFormat("en-IN", {
@@ -130,7 +134,7 @@ export default function LenderApplicationsPage() {
       const borrower = asRecord(review.borrower);
       const businessName = String(borrower.businessName || "");
       const matchesView = view === "ALL"
-        || (view === "PENDING" && status === "PENDING_LENDER_DECISION")
+        || (view === "PENDING" && isPendingStatus(status))
         || (view === "DECIDED" && (status.includes("APPROVED") || status.includes("REJECT")));
       if (!matchesView) return false;
       if (!query) return true;
@@ -139,7 +143,22 @@ export default function LenderApplicationsPage() {
     });
   }, [applications, search, view]);
 
-  const pendingOnPage = applications.filter((loan) => loan.status === "PENDING_LENDER_DECISION").length;
+  const pendingOnPage = applications.filter((loan) => isPendingStatus(String(loan.status))).length;
+
+  const retryAssessment = async (loan: LoanRecord) => {
+    setBusyLoan(loan.id);
+    setError("");
+    setMessage("");
+    try {
+      await assessLoan(authorizedFetch, loan.id);
+      setMessage(`The risk assessment was completed for ${loan.loanNumber || loan.id}.`);
+      await load(page);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to run the risk assessment.");
+    } finally {
+      setBusyLoan(null);
+    }
+  };
   const submitDecision = async (loan: LoanRecord, decision: "APPROVE" | "REJECT") => {
     const draft = drafts[loan.id] || { approvedAmount: String(loan.requestedAmount), notes: "" };
     const notes = draft.notes.trim();
@@ -335,7 +354,18 @@ export default function LenderApplicationsPage() {
                       <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between"><p className="max-w-lg text-[9px] leading-5 text-[#8992A1]">Approval records a decision only. No disbursement, tranche release, or repayment action is available through the supplied backend contract.</p><div className="flex gap-2"><button type="button" onClick={() => void submitDecision(loan, "REJECT")} disabled={busyLoan === loan.id} className="inline-flex h-10 items-center justify-center gap-2 border border-[#E8C9C3] bg-white px-4 text-[10px] font-semibold text-[#9F3028] hover:bg-[#FFF5F2] disabled:opacity-50">{busyLoan === loan.id ? <LoaderCircle size={13} className="animate-spin" /> : <XCircle size={13} />} Reject</button><button type="button" onClick={() => void submitDecision(loan, "APPROVE")} disabled={busyLoan === loan.id} className="inline-flex h-10 items-center justify-center gap-2 bg-[#0B162C] px-4 text-[10px] font-semibold text-white hover:bg-[#182947] disabled:opacity-50">{busyLoan === loan.id ? <LoaderCircle size={13} className="animate-spin" /> : <CheckCircle2 size={13} />} Approve</button></div></div>
                     </div>
                   ) : (
-                    <div className="mt-4 flex items-center gap-2 border border-[#EEEAE3] bg-[#FCF9F4] p-3 text-[9px] text-[#697386]"><ShieldCheck size={13} className="text-[#8992A1]" /> This application is no longer awaiting a lender decision. Its recorded status is shown above.</div>
+                    isPendingStatus(String(loan.status)) ? (
+                      <div className="mt-4 flex flex-col gap-3 border border-[#E9DFC9] bg-[#FBF7EF] p-3 text-[9px] leading-5 text-[#81632B] sm:flex-row sm:items-center sm:justify-between">
+                        <span className="flex items-start gap-2"><CircleAlert size={13} className="mt-0.5 shrink-0" /> The automatic risk assessment has not completed ({textValue(loan.assessmentStatus, "PENDING")}{typeof loan.assessmentMessage === "string" && loan.assessmentMessage ? `: ${loan.assessmentMessage}` : ""}). A decision can be recorded once it is assessed.</span>
+                        {!isDemoSession && (
+                          <button type="button" onClick={() => void retryAssessment(loan)} disabled={busyLoan === loan.id} className="inline-flex h-9 shrink-0 items-center justify-center gap-2 border border-[#0B162C] bg-[#0B162C] px-4 text-[10px] font-semibold text-white disabled:opacity-50">
+                            {busyLoan === loan.id ? <LoaderCircle size={13} className="animate-spin" /> : <RefreshCw size={13} />} Retry risk assessment
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="mt-4 flex items-center gap-2 border border-[#EEEAE3] bg-[#FCF9F4] p-3 text-[9px] text-[#697386]"><ShieldCheck size={13} className="text-[#8992A1]" /> This application is no longer awaiting a lender decision. Its recorded status is shown above.</div>
+                    )
                   )}
                 </article>
               );

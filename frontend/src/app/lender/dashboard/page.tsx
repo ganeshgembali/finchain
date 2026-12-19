@@ -20,6 +20,7 @@ import { getDemoLenderApplications } from "../../../lib/lender/demo-portfolio";
 import {
   getLenderApplications,
   getLenderDashboard,
+  PENDING_LOAN_STATUSES,
   type LoanRecord,
 } from "../../../lib/api/udyamflow";
 
@@ -68,16 +69,18 @@ export default function LenderDashboardPage() {
       } else {
         const [summary, queue] = await Promise.all([
           getLenderDashboard(authorizedFetch),
+          // The API filters by one status, so fetch the newest and keep every pending status
+          // (SUBMITTED / ASSESSED / PENDING_LENDER_DECISION), matching the "Pending decisions" count.
           getLenderApplications(authorizedFetch, {
             page: 1,
-            limit: 6,
-            status: "PENDING_LENDER_DECISION",
+            limit: 50,
             sortBy: "applicationDate",
             order: "desc",
           }),
         ]);
         setDashboard(asRecord(summary.data));
-        setApplications(Array.isArray(queue.data) ? queue.data : []);
+        const rows = Array.isArray(queue.data) ? queue.data : [];
+        setApplications(rows.filter((loan) => (PENDING_LOAN_STATUSES as readonly string[]).includes(String(loan.status))).slice(0, 6));
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to load lender dashboard.");

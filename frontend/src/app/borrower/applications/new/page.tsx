@@ -143,22 +143,23 @@ export default function NewLoanApplicationPage() {
           getBorrowerProfile(authorizedFetch),
         ]);
         if (!active) return;
-        const available = productResponse.data.filter((product) => product.isActive !== false);
-        const activeProducts = available.length ? available : borrowerProducts;
-        setProducts(activeProducts);
+        const activeProducts = productResponse.data.filter((product) => product.isActive !== false);
         setProfile(profileResponse.data);
+        if (!activeProducts.length) {
+          // Only backend products can be submitted; sample product ids would be rejected (404).
+          setProducts([]);
+          setLoadError("No loan products are available yet. An administrator must create or activate a product (for local setup: npm run seed:demo in backend/api).");
+          return;
+        }
+        setProducts(activeProducts);
         const preferred = activeProducts.find((product) => product.productId === "SMALL-BIZ") ?? activeProducts[0];
         setValue("productId", preferred.productId);
         setValue("requestedAmount", Math.min(Math.max(100000, preferred.minimumAmount), preferred.maximumAmount));
         setValue("tenureMonths", String(Math.min(Math.max(12, preferred.minimumTenureMonths), preferred.maximumTenureMonths)));
-      } catch {
+      } catch (cause) {
         if (!active) return;
-        setProducts(borrowerProducts);
-        setProfile(local.profile);
-        const preferred = borrowerProducts[0];
-        setValue("productId", preferred.productId);
-        setValue("requestedAmount", Math.min(Math.max(100000, preferred.minimumAmount), preferred.maximumAmount));
-        setValue("tenureMonths", String(Math.min(Math.max(12, preferred.minimumTenureMonths), preferred.maximumTenureMonths)));
+        setProducts([]);
+        setLoadError(`Loan products or your business profile could not be loaded, so an application cannot be submitted right now. ${errorMessage(cause)}`);
       } finally {
         if (active) setIsLoading(false);
       }
@@ -207,33 +208,23 @@ export default function NewLoanApplicationPage() {
           ...(cibilScore !== undefined ? { cibilScore } : {}),
         });
       } else {
-        try {
-          const result = await submitLoanApplication(authorizedFetch, {
-            productId: application.productId,
-            requestedAmount: application.requestedAmount,
-            tenureMonths: Number(application.tenureMonths),
-            purpose,
-            ...(cibilScore !== undefined ? { cibilScore } : {}),
-          });
-          loan = result.data;
-          message = result.message || message;
-        } catch (cause) {
-          const status = typeof cause === "object" && cause && "status" in cause ? Number((cause as { status?: unknown }).status) : 0;
-          if (!(cause instanceof TypeError) && status !== 0 && status < 500 && status !== 404) throw cause;
-          loan = createLocalLoan({
-            product: selectedProduct,
-            requestedAmount: application.requestedAmount,
-            tenureMonths: Number(application.tenureMonths),
-            purpose,
-            ...(cibilScore !== undefined ? { cibilScore } : {}),
-          });
-        }
+        // Real accounts: the application exists only once the backend has saved it. Any
+        // failure is shown to the borrower (outer catch) instead of faking a local submission.
+        const result = await submitLoanApplication(authorizedFetch, {
+          productId: application.productId,
+          requestedAmount: application.requestedAmount,
+          tenureMonths: Number(application.tenureMonths),
+          purpose,
+          ...(cibilScore !== undefined ? { cibilScore } : {}),
+        });
+        loan = result.data;
+        message = result.message || message;
       }
       updateBorrowerWorkspace(user?.id || user?.email || "guest", (current) => ({
         ...current,
         loans: [loan, ...current.loans.filter((item) => item.id !== loan.id)],
       }));
-      if (isDemoSession || loan._localOnly === true) {
+      if (isDemoSession) {
         saveDemoBorrowerApplication(loan, user, profile);
       }
       setSubmittedLoan(loan);
