@@ -1,0 +1,22 @@
+{
+  "name": "@udyamflow/blockchain",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LoanAuditRegistry: on-chain audit record of loan applications and lender decisions (no funds move)",
+  "scripts": {
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "node": "hardhat node",
+    "deploy:localhost": "hardhat run scripts/deploy.ts --network localhost",
+    "clean": "hardhat clean",
+    "export-abi": "hardhat compile && ts-node scripts/export-abi.ts"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-toolbox": "^6.1.2",
+    "@types/node": "^22.20.8",
+    "hardhat": "^2.30.0",
+    "solc": "^0.8.28",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,6 +1,6 @@
 import type { Server } from 'node:http';
 import { createApp } from './app.js';
-import { createMongoRepositories } from './container.js';
+import { createBlockchainGateway, createMongoRepositories } from './container.js';
 import { ConfigError, loadConfig, type Config } from './config/env.js';
 import { connectDatabase, disconnectDatabase, pingDatabase } from './database/mongo.js';
 import { createLogger } from './utils/logger.js';
@@ -27,6 +27,21 @@ async function main(): Promise<void> {
   const logger = createLogger(config);
   let shuttingDown = false;
 
+  // Enabled blockchain must be reachable and correctly configured, or the API does not start.
+  // After startup, blockchain failures are recorded per loan and never stop the process.
+  const blockchainGateway = createBlockchainGateway(config, logger);
+  if (blockchainGateway) {
+    try {
+      await blockchainGateway.checkReadiness(config.BLOCKCHAIN_OWNER_ADDRESS);
+    } catch (err) {
+      console.error(`Blockchain startup check failed: ${err instanceof Error ? err.message : String(err)}`);
+      console.error('Fix the BLOCKCHAIN_* settings (see backend/blockchain/README.md) or set BLOCKCHAIN_ENABLED=false.');
+      process.exit(1);
+    }
+  } else {
+    logger.info('Blockchain integration disabled (BLOCKCHAIN_ENABLED=false)');
+  }
+
   await connectDatabase(config.MONGODB_URI, logger);
 
   const app = createApp({
@@ -35,6 +50,7 @@ async function main(): Promise<void> {
     pingDatabase,
     isShuttingDown: () => shuttingDown,
     repositories: createMongoRepositories(),
+    ...(blockchainGateway ? { blockchainGateway } : {}),
   });
   const server: Server = app.listen(config.PORT, () => {
     logger.info(

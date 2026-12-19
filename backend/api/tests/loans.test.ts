@@ -14,7 +14,6 @@ async function world() {
   const lender = await createUser(app, 'LENDER');
   const auditor = await createUser(app, 'AUDITOR');
   await request(app).post('/api/v1/loan-products').set(admin.auth).send(validProduct);
-  await request(app).put('/api/v1/borrower/profile').set(borrower.auth).send(validProfile);
   return { app, admin, borrower, lender, auditor };
 }
 
@@ -54,16 +53,20 @@ describe('POST /loans', () => {
     const { app, borrower } = await world();
     const res = await submit(app, borrower);
     expect(res.body.data).toMatchObject({
+      // ML inputs: estimated cash flow (revenue - expenses) and EMI from the profile.
       monthlyIncome: 45000,
       existingMonthlyObligations: 5000,
-      repaymentHistoryScore: 82,
-      incomeStability: 75,
-      cashFlowVariability: 30,
+      // Never client-provided; no backend repayment records exist yet.
+      repaymentHistoryScore: null,
+      incomeStability: null,
+      cashFlowVariability: null,
+      financialSnapshot: { monthlyRevenue: 150000, monthlyBusinessExpenses: 105000, existingMonthlyEmi: 5000, estimatedMonthlyCashFlow: 45000 },
     });
     // A later profile edit does not rewrite the stored application.
-    await request(app).put('/api/v1/borrower/profile').set(borrower.auth).send({ ...validProfile, monthlyIncome: 1 });
+    await request(app).put('/api/v1/borrower/profile').set(borrower.auth).send({ monthlyRevenue: 1000 });
     const again = await request(app).get(`/api/v1/loans/${res.body.data.id}`).set(borrower.auth);
     expect(again.body.data.monthlyIncome).toBe(45000);
+    expect(again.body.data.financialSnapshot.monthlyRevenue).toBe(150000);
   });
 
   it('is BORROWER only', async () => {
@@ -136,6 +139,7 @@ describe('POST /loans', () => {
   it('requires a borrower profile', async () => {
     const { app } = await world();
     const fresh = await createUser(app, 'BORROWER');
+    app.repositories.borrowerProfiles.rows.delete(fresh.id); // e.g. an account seeded without one
     const res = await submit(app, fresh);
     expect(res.status).toBe(422);
     expect(res.body.error.code).toBe('PROFILE_REQUIRED');
@@ -326,6 +330,7 @@ describe('dashboards', () => {
     const { app, borrower, lender } = await world();
     await submit(app, borrower);
     const other = await createUser(app, 'BORROWER');
+    app.repositories.borrowerProfiles.rows.delete(other.id);
     const res = await request(app).get('/api/v1/borrower/dashboard').set(other.auth);
     expect(res.body.data).toMatchObject({ totalApplications: 0, profileComplete: false });
     expect((await request(app).get('/api/v1/borrower/dashboard').set(lender.auth)).status).toBe(403);

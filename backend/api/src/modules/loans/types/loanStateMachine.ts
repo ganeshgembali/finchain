@@ -8,7 +8,9 @@ import type { LoanStatus } from './loan.types.js';
  */
 export const LOAN_TRANSITIONS: Readonly<Record<LoanStatus, readonly LoanStatus[]>> = {
   DRAFT: ['SUBMITTED'],
-  SUBMITTED: ['ASSESSED'],
+  // SUBMITTED -> PENDING_LENDER_DECISION is used only when the model cannot score the
+  // application (assessment NEEDS_REVIEW): it goes to a lender for manual review.
+  SUBMITTED: ['ASSESSED', 'PENDING_LENDER_DECISION'],
   ASSESSED: ['PENDING_LENDER_DECISION'],
   PENDING_LENDER_DECISION: ['APPROVED', 'REJECTED'],
   APPROVED: ['ACTIVE'],
