@@ -5,13 +5,6 @@ import Link from "next/link";
 import { ArrowUpRight, Landmark, Menu, UserRound, X } from "lucide-react";
 import { useAuth } from "./auth/AuthProvider";
 
-// const navigation: [{ label: string, href: string }] = [{}
-//   // { label: "About", href: "/about" },
-//   // { label: "The challenge", href: "#why" },
-//   // { label: "Our approach", href: "#platform" },
-//   // { label: "Progressive lending", href: "#progressive" },
-//   // { label: "How it works", href: "#how-it-works" },
-// ] as const;
 
 const navigation: readonly { label: string; href: string }[] = [] as const;
 
@@ -44,7 +37,7 @@ export default function Navbar() {
           aria-label="UdyamFlow home"
           onClick={closeMenu}
         >
-          <span className="grid h-9 w-9 place-items-center bg-[#0B162C] text-[#E8D5A7]">
+          <span className="grid h-9 w-9 place-items-center bg-[#0B162C] text-[#E8D5A7] rounded-sm">
             <Landmark size={19} />
           </span>
 
@@ -75,7 +68,7 @@ export default function Navbar() {
                 <Link href="/login" className="nav-link px-3 py-2">
                   Sign in
                 </Link>
-                <Link href="/register" className="btn-primary !px-4 !py-3">
+                <Link href="/register" className="btn-primary !px-4 !py-3 rounded-full">
                   Get started
                   <ArrowUpRight size={15} />
                 </Link>

@@ -14,11 +14,7 @@ All contract API calls use same-origin Next.js proxy routes under `/api/v1`. The
 
 ## Backend contract and supported scope
 
-See [FRONTEND_BACKEND_CONTRACT.md](./FRONTEND_BACKEND_CONTRACT.md) for the API endpoints and request payloads. The lender workspace supports live portfolio metrics, paginated application review, assessment detail, and human approve/reject decisions. Disbursement, tranche execution, repayments, document/IPFS storage, admin user directory, and admin activity feed are intentionally marked unavailable because the supplied backend contract has no such endpoints.
-
-## Authentication and verification
-
-See [AUTH_SETUP.md](./AUTH_SETUP.md) for email/SMS provider setup and [AUTH_VERIFICATION_INTEGRATION.md](./AUTH_VERIFICATION_INTEGRATION.md) for the distinction between browser-side OTP/format checks and authoritative verification. Do not enable local demo authentication in production; demo sessions cannot call protected backend APIs.
+See FRONTEND_BACKEND_CONTRACT.md for the API endpoints and request payloads. The lender workspace supports live portfolio metrics, paginated application review, assessment detail, and human approve/reject decisions. Disbursement, tranche execution, repayments, document/IPFS storage, admin user directory, and admin activity feed are intentionally marked unavailable because the supplied backend contract has no such endpoints.
 
 ## Commands
 

@@ -224,14 +224,6 @@ export async function getLenderApplications(fetcher: AuthorizedFetch, query: Rec
   return apiRequest<LoanRecord[]>(fetcher, `/lender/applications${suffix}`);
 }
 
-/** Re-runs the ML risk assessment for a loan whose automatic assessment failed (LENDER/ADMIN). */
-export async function assessLoan(fetcher: AuthorizedFetch, loanId: string) {
-  return apiRequest<Record<string, unknown>>(fetcher, `/loans/${encodeURIComponent(loanId)}/assess`, { method: "POST" });
-}
-
-/** Statuses the backend counts as pending (awaiting assessment or a lender decision). */
-export const PENDING_LOAN_STATUSES = ["SUBMITTED", "ASSESSED", "PENDING_LENDER_DECISION"] as const;
-
 export async function decideLoan(
   fetcher: AuthorizedFetch,
   loanId: string,

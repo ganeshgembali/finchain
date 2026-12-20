@@ -57,10 +57,9 @@ async function requestOtpProxy(
   }
 
   const raw = await response.text().catch(() => "");
-  type OtpProxyResult = { success?: boolean; message?: string; error?: string };
-  let result: OtpProxyResult | null = null;
+  let result: { success?: boolean; message?: string; error?: string } | null = null;
   try {
-    result = raw ? (JSON.parse(raw) as OtpProxyResult) : null;
+    result = raw ? (JSON.parse(raw) as typeof result) : null;
   } catch {
     // Preserve non-JSON response text in the diagnostic below.
   }

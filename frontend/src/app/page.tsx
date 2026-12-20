@@ -237,12 +237,12 @@ export default function HomePage() {
             </p>
 
             <div className="mt-9 flex flex-wrap gap-3">
-              <a href="#how-it-works" className="btn-primary">
+              <a href="#how-it-works" className="btn-primary rounded-md">
                 Explore how it works
                 <ArrowRight size={16} />
               </a>
 
-              <a href="#progressive" className="btn-secondary">
+              <a href="#progressive" className="btn-secondary rounded-md">
                 Discover progressive lending
                 <ArrowDownRight size={16} />
               </a>
@@ -900,7 +900,7 @@ export default function HomePage() {
 
             <Link
               href="/register"
-              className="inline-flex items-center gap-2 bg-[#C59B43] px-6 py-4 text-[12px] font-bold text-[#0B162C] transition hover:bg-[#E8D5A7]"
+              className="rounded-sm inline-flex items-center gap-2 bg-[#C59B43] px-6 py-4 text-[12px] font-bold text-[#0B162C] transition hover:bg-[#E8D5A7]"
             >
               Explore UdyamFlow
               <ArrowUpRight size={16} />
@@ -908,7 +908,7 @@ export default function HomePage() {
 
             <a
               href="#progressive"
-              className="inline-flex items-center gap-2 border border-[#65718A] px-6 py-4 text-[12px] font-bold text-white transition hover:border-[#E8D5A7]"
+              className="rounded-sm inline-flex items-center gap-2 border border-[#65718A] px-6 py-4 text-[12px] font-bold text-white transition hover:border-[#E8D5A7]"
             >
               See progressive lending
               <ArrowDownRight size={16} />
@@ -932,7 +932,7 @@ export default function HomePage() {
 
             <div className="flex items-center gap-3">
 
-              <span className="grid h-9 w-9 place-items-center border border-[#C59B43] text-[#E8D5A7]">
+              <span className="rounded-sm grid h-9 w-9 place-items-center border border-[#C59B43] text-[#E8D5A7]">
                 <Landmark size={18} />
               </span>
 

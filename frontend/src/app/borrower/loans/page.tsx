@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Activity, ArrowLeft, ArrowRight, FileText, LoaderCircle, RefreshCw, ShieldCheck } from "lucide-react";
 import { useAuth } from "../../../components/auth/AuthProvider";
-import { getBorrowerWorkspace } from "../../../lib/borrower/workspace";
+import { getBorrowerWorkspace, isLocalOnlyLoan, mergeLoanRecords, SHARED_LOAN_APPLICATIONS_EVENT } from "../../../lib/borrower/workspace";
 import {
   getLoans,
   getLoan,
@@ -17,6 +17,8 @@ import {
 const money = (value: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(value || 0);
 
 type DataState = Record<string, unknown> | null;
+const asRecord = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
 export default function BorrowerLoansPage() {
   const { authorizedFetch, isDemoSession, user } = useAuth();
@@ -30,6 +32,7 @@ export default function BorrowerLoansPage() {
   const [detailError, setDetailError] = useState("");
   const [retryingChain, setRetryingChain] = useState(false);
   const [chainMessage, setChainMessage] = useState("");
+  const lenderDecision = asRecord(selectedLoan?.decision);
 
   const loadLoans = useCallback(async () => {
     setLoading(true);
@@ -38,10 +41,9 @@ export default function BorrowerLoansPage() {
     if (!isDemoSession) {
       try {
         const result = await getLoans(authorizedFetch, { page: 1, limit: 100, sortBy: "applicationDate", order: "desc" });
-        // The API list is authoritative for real accounts, even when it is empty.
-        records = result.data;
+        if (result.data.length) records = mergeLoanRecords(local.filter(isLocalOnlyLoan), result.data);
       } catch {
-        records = local; // last backend-loaded loans only (see getBorrowerWorkspace)
+        records = local;
       }
     }
     setLoans(records);
@@ -65,7 +67,7 @@ export default function BorrowerLoansPage() {
     setRisk(null);
     setBlockchain(null);
     const local = getBorrowerWorkspace(user?.id || user?.email || "guest").loans.find((loan) => loan.id === loanId);
-    if (isDemoSession && local) {
+    if (local && isLocalOnlyLoan(local)) {
       setSelectedLoan(local);
       setRisk(local.risk ? local.risk as unknown as Record<string, unknown> : { _unavailable: "Assessment details are not available." });
       setBlockchain({ enabled: false, application: { status: "NOT_CONNECTED" } });
@@ -109,6 +111,16 @@ export default function BorrowerLoansPage() {
     await loadLoans();
     if (selectedId) await loadDetail(selectedId);
   }, [loadLoans, loadDetail, selectedId]);
+
+  useEffect(() => {
+    const refresh = () => { void refreshAll(); };
+    window.addEventListener(SHARED_LOAN_APPLICATIONS_EVENT, refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener(SHARED_LOAN_APPLICATIONS_EVENT, refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, [refreshAll]);
 
   const retryBlockchain = async () => {
     if (!selectedLoan || retryingChain) return;
@@ -163,6 +175,7 @@ export default function BorrowerLoansPage() {
 
               <div className="mt-5 grid gap-4 sm:grid-cols-3"><div className="bg-[#FCF9F4] p-4"><p className="text-[9px] text-[#697386]">Requested amount</p><p className="mt-2 text-[18px] font-semibold">{money(selectedLoan.requestedAmount)}</p></div><div className="bg-[#FCF9F4] p-4"><p className="text-[9px] text-[#697386]">Tenure</p><p className="mt-2 text-[18px] font-semibold">{selectedLoan.tenureMonths} months</p></div><div className="bg-[#FCF9F4] p-4"><p className="text-[9px] text-[#697386]">Assessment</p><p className="mt-2 text-[14px] font-semibold">{selectedLoan.assessmentStatus || "PENDING"}</p></div></div>
               {selectedLoan.status === "APPROVED" && typeof selectedLoan.approvedAmount === "number" && <div className="mt-4 grid gap-3 border border-[#C9DDCF] bg-[#F5FAF5] p-4 sm:grid-cols-2"><div><p className="text-[9px] text-[#557461]">Approved amount</p><p className="mt-1 text-[19px] font-semibold text-[#245A3D]">{money(selectedLoan.approvedAmount)}</p></div><div><p className="text-[9px] text-[#557461]">Interest rate</p><p className="mt-1 text-[19px] font-semibold text-[#245A3D]">{typeof selectedLoan.interestRate === "number" ? `${selectedLoan.interestRate}% p.a.` : "As per lender agreement"}</p></div></div>}
+              {Object.keys(lenderDecision).length > 0 && <div className="mt-4 border border-[#E5DED2] bg-[#FCF9F4] p-4"><p className="text-[9px] font-semibold uppercase tracking-wider text-[#697386]">Lender decision</p><p className="mt-2 text-[11px] font-semibold">{String(lenderDecision.status || selectedLoan.status).replaceAll("_", " ")}</p><p className="mt-1 text-[10px] leading-5 text-[#697386]">{String(lenderDecision.notes || "No decision note was provided.")}</p>{typeof lenderDecision.decidedAt === "string" && <p className="mt-2 text-[9px] text-[#8992A1]">Recorded {new Date(lenderDecision.decidedAt).toLocaleString("en-IN")}</p>}</div>}
               <div className="mt-4 border border-[#E5DED2] bg-white p-4"><p className="text-[9px] font-semibold uppercase tracking-wider text-[#697386]">CIBIL information</p><p className="mt-2 text-[13px] font-semibold">{selectedLoan.cibil?.score ?? "Not provided"}</p><p className="mt-1 text-[9px] text-[#8992A1]">Source: {selectedLoan.cibil?.source || "Not provided"} · Status: {selectedLoan.cibil?.verificationStatus || "UNVERIFIED"}. This score is not independently verified and is not used by the current ML model.</p></div>
 
               <div className="mt-6 border-t border-[#E5DED2] pt-5"><div className="flex items-center gap-2"><Activity size={15} className="text-[#94702B]" /><h3 className="text-[12px] font-semibold">Risk assessment</h3></div>

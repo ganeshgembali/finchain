@@ -16,16 +16,18 @@ import {
   XCircle,
 } from "lucide-react";
 import { useAuth } from "../../../components/auth/AuthProvider";
-import { getDemoLenderApplications, recordDemoLenderDecision } from "../../../lib/lender/demo-portfolio";
 import {
-  assessLoan,
   decideLoan,
   getLenderApplications,
-  PENDING_LOAN_STATUSES,
   type LoanRecord,
 } from "../../../lib/api/udyamflow";
-
-const isPendingStatus = (status: string) => (PENDING_LOAN_STATUSES as readonly string[]).includes(status);
+import {
+  getSharedLoanApplications,
+  isSharedLoanApplication,
+  SHARED_LOAN_APPLICATIONS_EVENT,
+  mergeLoanRecords,
+  updateSharedLoanApplication,
+} from "../../../lib/borrower/workspace";
 
 const PAGE_SIZE = 25;
 const money = (value: number) => new Intl.NumberFormat("en-IN", {
@@ -60,7 +62,7 @@ function StatusPill({ status }: { status: string }) {
 }
 
 export default function LenderApplicationsPage() {
-  const { authorizedFetch, isDemoSession } = useAuth();
+  const { authorizedFetch, isDemoSession, user } = useAuth();
   const [applications, setApplications] = useState<LoanRecord[]>([]);
   const [drafts, setDrafts] = useState<Record<string, DecisionDraft>>({});
   const [loading, setLoading] = useState(true);
@@ -77,28 +79,39 @@ export default function LenderApplicationsPage() {
   const load = useCallback(async (requestedPage = 1) => {
     setLoading(true);
     setError("");
+    const localApplications = getSharedLoanApplications();
     try {
-      let rows: LoanRecord[];
-      if (isDemoSession) {
-        const portfolio = getDemoLenderApplications();
-        const start = (requestedPage - 1) * PAGE_SIZE;
-        rows = portfolio.slice(start, start + PAGE_SIZE);
-        setPage(requestedPage);
-        setTotalPages(Math.max(1, Math.ceil(portfolio.length / PAGE_SIZE)));
-        setTotalItems(portfolio.length);
-      } else {
-        const result = await getLenderApplications(authorizedFetch, {
-          page: requestedPage,
-          limit: PAGE_SIZE,
-          sortBy: "applicationDate",
-          order: "desc",
-        });
-        rows = Array.isArray(result.data) ? result.data : [];
-        setPage(result.meta?.page ?? requestedPage);
-        setTotalPages(Math.max(1, result.meta?.totalPages ?? 1));
-        setTotalItems(result.meta?.total ?? rows.length);
+      let rows: LoanRecord[] = localApplications;
+      let apiTotalPages = 1;
+      let apiTotalItems = 0;
+
+      // Demo accounts intentionally use the shared local store. For live accounts,
+      // combine browser-local submissions with the API queue instead of hiding them.
+      if (!isDemoSession) {
+        try {
+          const result = await getLenderApplications(authorizedFetch, {
+            page: requestedPage,
+            limit: PAGE_SIZE,
+            sortBy: "applicationDate",
+            order: "desc",
+          });
+          const apiRows = Array.isArray(result.data) ? result.data : [];
+          rows = mergeLoanRecords(localApplications, apiRows);
+          apiTotalPages = result.meta?.totalPages ?? 1;
+          apiTotalItems = result.meta?.total ?? apiRows.length;
+        } catch (cause) {
+          // Keep local applications usable even when the lender API is offline.
+          if (localApplications.length === 0) {
+            setError(cause instanceof Error ? cause.message : "Unable to load lender applications.");
+          }
+        }
       }
+
+      rows = rows.sort((a, b) => new Date(b.applicationDate || 0).getTime() - new Date(a.applicationDate || 0).getTime());
       setApplications(rows);
+      setPage(requestedPage);
+      setTotalItems(Math.max(rows.length, apiTotalItems + localApplications.length));
+      setTotalPages(Math.max(1, apiTotalPages, Math.ceil((apiTotalItems + localApplications.length) / PAGE_SIZE), Math.ceil(rows.length / PAGE_SIZE)));
       setDrafts((current) => {
         const next = { ...current };
         for (const loan of rows) {
@@ -106,25 +119,21 @@ export default function LenderApplicationsPage() {
         }
         return next;
       });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to load lender applications.");
     } finally {
       setLoading(false);
     }
   }, [authorizedFetch, isDemoSession]);
 
   useEffect(() => { void load(1); }, [load]);
-
   useEffect(() => {
-    if (!isDemoSession) return;
-    const refresh = () => { void load(page); };
+    const refresh = () => { void load(1); };
+    window.addEventListener(SHARED_LOAN_APPLICATIONS_EVENT, refresh);
     window.addEventListener("storage", refresh);
-    window.addEventListener("udyamflow:demo-applications-updated", refresh);
     return () => {
+      window.removeEventListener(SHARED_LOAN_APPLICATIONS_EVENT, refresh);
       window.removeEventListener("storage", refresh);
-      window.removeEventListener("udyamflow:demo-applications-updated", refresh);
     };
-  }, [isDemoSession, load, page]);
+  }, [load]);
 
   const filteredApplications = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -134,31 +143,16 @@ export default function LenderApplicationsPage() {
       const borrower = asRecord(review.borrower);
       const businessName = String(borrower.businessName || "");
       const matchesView = view === "ALL"
-        || (view === "PENDING" && isPendingStatus(status))
+        || (view === "PENDING" && status === "PENDING_LENDER_DECISION")
         || (view === "DECIDED" && (status.includes("APPROVED") || status.includes("REJECT")));
       if (!matchesView) return false;
       if (!query) return true;
-      return [loan.loanNumber, loan.id, loan.purpose, loan.product?.name, loan.status, businessName, borrower.name, borrower.email]
+      return [loan.loanNumber, loan.id, loan.purpose, loan.product?.name, loan.status, businessName]
         .some((value) => String(value ?? "").toLowerCase().includes(query));
     });
   }, [applications, search, view]);
 
-  const pendingOnPage = applications.filter((loan) => isPendingStatus(String(loan.status))).length;
-
-  const retryAssessment = async (loan: LoanRecord) => {
-    setBusyLoan(loan.id);
-    setError("");
-    setMessage("");
-    try {
-      await assessLoan(authorizedFetch, loan.id);
-      setMessage(`The risk assessment was completed for ${loan.loanNumber || loan.id}.`);
-      await load(page);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Unable to run the risk assessment.");
-    } finally {
-      setBusyLoan(null);
-    }
-  };
+  const pendingOnPage = applications.filter((loan) => loan.status === "PENDING_LENDER_DECISION").length;
   const submitDecision = async (loan: LoanRecord, decision: "APPROVE" | "REJECT") => {
     const draft = drafts[loan.id] || { approvedAmount: String(loan.requestedAmount), notes: "" };
     const notes = draft.notes.trim();
@@ -182,19 +176,40 @@ export default function LenderApplicationsPage() {
     setError("");
     setMessage("");
     try {
-      let confirmationMessage = "";
-      if (isDemoSession) {
-        recordDemoLenderDecision(loan.id, decision, decision === "APPROVE" ? approvedAmount : undefined, notes);
-        confirmationMessage = "The portfolio has been updated.";
+      if (isSharedLoanApplication(loan)) {
+        const updated = updateSharedLoanApplication(loan.id, (current) => {
+          const decidedAt = new Date().toISOString();
+          const decisionRecord = {
+            decision,
+            status: decision === "APPROVE" ? "APPROVED" as const : "REJECTED" as const,
+            ...(decision === "APPROVE" ? { approvedAmount } : {}),
+            notes,
+            decidedAt,
+            lenderName: user?.name,
+            lenderEmail: user?.email,
+          };
+          const currentReview = current.review && typeof current.review === "object"
+            ? current.review as Record<string, unknown>
+            : {};
+          return {
+            ...current,
+            status: decisionRecord.status,
+            ...(decision === "APPROVE" ? { approvedAmount } : {}),
+            decision: decisionRecord,
+            review: { ...currentReview, decision: decisionRecord },
+            decisionHistory: [decisionRecord, ...((Array.isArray(current.decisionHistory) ? current.decisionHistory : []) as Array<Record<string, unknown>>)],
+          };
+        });
+        if (!updated) throw new Error("This saved application could not be found in local storage. Refresh the queue and try again.");
+        setMessage(`The ${decision.toLowerCase()} decision was saved for ${loan.loanNumber || loan.id}. The borrower will see the updated status in their application history.`);
       } else {
         const result = await decideLoan(authorizedFetch, loan.id, {
           decision,
           ...(decision === "APPROVE" ? { approvedAmount } : {}),
           decisionNotes: notes,
         });
-        confirmationMessage = result.message || "";
+        setMessage(`The ${decision.toLowerCase()} decision was recorded for ${loan.loanNumber || loan.id}.${result.message ? ` ${result.message}` : ""}`);
       }
-      setMessage(`The ${decision.toLowerCase()} decision was recorded for ${loan.loanNumber || loan.id}.${confirmationMessage ? ` ${confirmationMessage}` : ""}`);
       setExpandedId(null);
       await load(page);
     } catch (cause) {
@@ -210,15 +225,15 @@ export default function LenderApplicationsPage() {
         <div>
           <div className="flex items-center gap-2"><span className="h-2 w-2 bg-[#C59B43]" /><p className="text-[10px] font-bold uppercase tracking-[.16em] text-[#9A742F]">Lender workspace / credit operations</p></div>
           <h1 className="mt-3 font-display text-[30px] font-semibold tracking-[-1.1px] text-[#0B162C]">Application review</h1>
-          <p className="mt-2 max-w-2xl text-[12px] leading-6 text-[#697386]">Review the backend assessment, understand the borrower snapshot, and record an accountable lending decision.</p>
+          <p className="mt-2 max-w-2xl text-[12px] leading-6 text-[#697386]">Review borrower applications and their saved financial details, then accept or reject each request.</p>
         </div>
         <button type="button" onClick={() => void load(page)} disabled={loading} className="inline-flex h-10 items-center justify-center gap-2 self-start border border-[#E5DED2] bg-white px-4 text-[10px] font-semibold text-[#0B162C] hover:border-[#C59B43] disabled:opacity-50"><RefreshCw size={13} className={loading ? "animate-spin" : ""} /> Refresh applications</button>
       </section>
 
       <section className="grid gap-3 sm:grid-cols-3">
-        <article className="border border-[#E5DED2] bg-white p-4"><p className="text-[9px] font-bold uppercase tracking-[.12em] text-[#8992A1]">Applications on this page</p><p className="mt-2 font-display text-2xl font-semibold text-[#0B162C]">{applications.length}</p><p className="mt-1 text-[9px] text-[#8992A1]">Page size {PAGE_SIZE} · Total {totalItems}</p></article>
+        <article className="border border-[#E5DED2] bg-white p-4"><p className="text-[9px] font-bold uppercase tracking-[.12em] text-[#8992A1]">Applications on this page</p><p className="mt-2 font-display text-2xl font-semibold text-[#0B162C]">{applications.length}</p><p className="mt-1 text-[9px] text-[#8992A1]">Saved and available applications</p></article>
         <article className="border border-[#E5DED2] bg-white p-4"><p className="text-[9px] font-bold uppercase tracking-[.12em] text-[#8992A1]">Pending on this page</p><p className="mt-2 font-display text-2xl font-semibold text-[#9A742F]">{pendingOnPage}</p><p className="mt-1 text-[9px] text-[#8992A1]">Awaiting lender decision</p></article>
-        <article className="border border-[#E5DED2] bg-white p-4"><p className="text-[9px] font-bold uppercase tracking-[.12em] text-[#8992A1]">Page navigation</p><p className="mt-2 font-display text-2xl font-semibold text-[#0B162C]">{page} <span className="text-base font-medium text-[#8992A1]">/ {totalPages}</span></p><p className="mt-1 text-[9px] text-[#8992A1]">Server-paginated results</p></article>
+        <article className="border border-[#E5DED2] bg-white p-4"><p className="text-[9px] font-bold uppercase tracking-[.12em] text-[#8992A1]">Page navigation</p><p className="mt-2 font-display text-2xl font-semibold text-[#0B162C]">{page} <span className="text-base font-medium text-[#8992A1]">/ {totalPages}</span></p><p className="mt-1 text-[9px] text-[#8992A1]">Saved and live records</p></article>
       </section>
 
       {message && <div role="status" className="flex items-start gap-2 border border-[#C9DDCF] bg-[#F1F7F2] p-3 text-[11px] leading-5 text-[#276447]"><CheckCircle2 size={14} className="mt-0.5 shrink-0" />{message}</div>}
@@ -228,7 +243,7 @@ export default function LenderApplicationsPage() {
         <div className="flex flex-col gap-4 border-b border-[#E5DED2] p-4 sm:p-5 xl:flex-row xl:items-center xl:justify-between">
           <div>
             <h2 className="text-[14px] font-semibold text-[#0B162C]">Application queue</h2>
-            <p className="mt-1 text-[10px] text-[#8992A1]">Borrower submissions and applications assigned to this lender are listed here.</p>
+            <p className="mt-1 text-[10px] text-[#8992A1]">Includes borrower submissions saved in this browser, alongside records returned by the backend.</p>
           </div>
           <div className="flex flex-wrap gap-2">
             {([ ["PENDING", "Pending review"], ["ALL", "All applications"], ["DECIDED", "Decision history"] ] as const).map(([key, label]) => (
@@ -248,7 +263,7 @@ export default function LenderApplicationsPage() {
           <div className="px-6 py-16 text-center">
             <span className="mx-auto grid h-12 w-12 place-items-center border border-[#E5DED2] bg-[#FCF9F4] text-[#9A742F]"><FileSearch size={20} /></span>
             <h3 className="mt-4 text-[14px] font-semibold text-[#0B162C]">{search ? "No matching applications" : view === "PENDING" ? "No applications awaiting a decision" : "No applications in this view"}</h3>
-            <p className="mx-auto mt-2 max-w-md text-[11px] leading-5 text-[#8992A1]">{search ? "Try a different borrower name, loan reference, or purpose." : "When borrowers submit applications or applications are assigned to this lender, they will appear here."}</p>
+            <p className="mx-auto mt-2 max-w-md text-[11px] leading-5 text-[#8992A1]">{search ? "Try a different borrower name, loan reference, or purpose." : "When a borrower submits an application from this browser, it will appear here for review."}</p>
             {search && <button type="button" onClick={() => setSearch("")} className="mt-4 text-[10px] font-semibold text-[#94702B] underline">Clear search</button>}
           </div>
         ) : (
@@ -312,6 +327,10 @@ export default function LenderApplicationsPage() {
                             <div><dt className="text-[#8992A1]">Business type</dt><dd className="mt-1 font-semibold text-[#344054]">{textValue(borrower.businessType)}</dd></div>
                             <div><dt className="text-[#8992A1]">Operating years</dt><dd className="mt-1 font-semibold text-[#344054]">{numberValue(borrower.yearsOperating) ?? "Not supplied"}</dd></div>
                             <div><dt className="text-[#8992A1]">City / state</dt><dd className="mt-1 font-semibold text-[#344054]">{[borrower.city, borrower.state].filter((item) => typeof item === "string" && item).join(", ") || "Not supplied"}</dd></div>
+                            <div><dt className="text-[#8992A1]">Email</dt><dd className="mt-1 break-all font-semibold text-[#344054]">{textValue(borrower.email)}</dd></div>
+                            <div><dt className="text-[#8992A1]">Phone</dt><dd className="mt-1 font-semibold text-[#344054]">{textValue(borrower.phone)}</dd></div>
+                            <div><dt className="text-[#8992A1]">Masked PAN</dt><dd className="mt-1 font-semibold text-[#344054]">{textValue(borrower.panMasked)}</dd></div>
+                            <div><dt className="text-[#8992A1]">Masked GSTIN</dt><dd className="mt-1 font-semibold text-[#344054]">{textValue(borrower.gstinMasked)}</dd></div>
                             <div><dt className="text-[#8992A1]">CIBIL source</dt><dd className="mt-1 font-semibold text-[#344054]">{textValue(cibil.source)}</dd></div>
                           </dl>
                           <p className="mt-4 border-l-2 border-[#C59B43] bg-[#FCF9F4] p-3 text-[9px] leading-5 text-[#697386]">CIBIL, when present, is borrower-provided and unverified. It is not part of the current ML feature vector and must not be treated as a bureau-verified score.</p>
@@ -354,18 +373,7 @@ export default function LenderApplicationsPage() {
                       <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between"><p className="max-w-lg text-[9px] leading-5 text-[#8992A1]">Approval records a decision only. No disbursement, tranche release, or repayment action is available through the supplied backend contract.</p><div className="flex gap-2"><button type="button" onClick={() => void submitDecision(loan, "REJECT")} disabled={busyLoan === loan.id} className="inline-flex h-10 items-center justify-center gap-2 border border-[#E8C9C3] bg-white px-4 text-[10px] font-semibold text-[#9F3028] hover:bg-[#FFF5F2] disabled:opacity-50">{busyLoan === loan.id ? <LoaderCircle size={13} className="animate-spin" /> : <XCircle size={13} />} Reject</button><button type="button" onClick={() => void submitDecision(loan, "APPROVE")} disabled={busyLoan === loan.id} className="inline-flex h-10 items-center justify-center gap-2 bg-[#0B162C] px-4 text-[10px] font-semibold text-white hover:bg-[#182947] disabled:opacity-50">{busyLoan === loan.id ? <LoaderCircle size={13} className="animate-spin" /> : <CheckCircle2 size={13} />} Approve</button></div></div>
                     </div>
                   ) : (
-                    isPendingStatus(String(loan.status)) ? (
-                      <div className="mt-4 flex flex-col gap-3 border border-[#E9DFC9] bg-[#FBF7EF] p-3 text-[9px] leading-5 text-[#81632B] sm:flex-row sm:items-center sm:justify-between">
-                        <span className="flex items-start gap-2"><CircleAlert size={13} className="mt-0.5 shrink-0" /> The automatic risk assessment has not completed ({textValue(loan.assessmentStatus, "PENDING")}{typeof loan.assessmentMessage === "string" && loan.assessmentMessage ? `: ${loan.assessmentMessage}` : ""}). A decision can be recorded once it is assessed.</span>
-                        {!isDemoSession && (
-                          <button type="button" onClick={() => void retryAssessment(loan)} disabled={busyLoan === loan.id} className="inline-flex h-9 shrink-0 items-center justify-center gap-2 border border-[#0B162C] bg-[#0B162C] px-4 text-[10px] font-semibold text-white disabled:opacity-50">
-                            {busyLoan === loan.id ? <LoaderCircle size={13} className="animate-spin" /> : <RefreshCw size={13} />} Retry risk assessment
-                          </button>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="mt-4 flex items-center gap-2 border border-[#EEEAE3] bg-[#FCF9F4] p-3 text-[9px] text-[#697386]"><ShieldCheck size={13} className="text-[#8992A1]" /> This application is no longer awaiting a lender decision. Its recorded status is shown above.</div>
-                    )
+                    <div className="mt-4 flex items-center gap-2 border border-[#EEEAE3] bg-[#FCF9F4] p-3 text-[9px] text-[#697386]"><ShieldCheck size={13} className="text-[#8992A1]" /> This application already has a lender decision recorded.</div>
                   )}
                 </article>
               );
@@ -374,7 +382,7 @@ export default function LenderApplicationsPage() {
         )}
 
         <div className="flex flex-col gap-3 border-t border-[#E5DED2] bg-[#FCF9F4] p-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-[10px] text-[#8992A1]">Page {page} of {totalPages} · {totalItems} total applications</p>
+          <p className="text-[10px] text-[#8992A1]">Page {page} of {totalPages} · {totalItems} applications available in this queue</p>
           <div className="flex gap-2"><button type="button" onClick={() => void load(Math.max(1, page - 1))} disabled={loading || page <= 1} className="inline-flex h-9 items-center gap-1 border border-[#E5DED2] bg-white px-3 text-[10px] font-semibold disabled:opacity-40"><ChevronLeft size={13} /> Previous</button><button type="button" onClick={() => void load(Math.min(totalPages, page + 1))} disabled={loading || page >= totalPages} className="inline-flex h-9 items-center gap-1 border border-[#E5DED2] bg-white px-3 text-[10px] font-semibold disabled:opacity-40">Next <ChevronRight size={13} /></button></div>
         </div>
       </section>

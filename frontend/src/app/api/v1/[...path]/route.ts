@@ -15,7 +15,6 @@ function isAllowedRequest(path: string[], method: string) {
   if (resource === "loans" && path.length === 1) return method === "GET" || method === "POST";
   if (resource === "loans" && path.length === 2 && id && /^[A-Za-z0-9_-]+$/.test(id)) return method === "GET";
   if (resource === "loans" && path.length === 3 && id && /^[A-Za-z0-9_-]+$/.test(id)) {
-    if (subresource === "assess") return method === "POST";
     return method === "GET" && (subresource === "risk" || subresource === "blockchain");
   }
   if (resource === "loans" && path.length === 4 && id && /^[A-Za-z0-9_-]+$/.test(id)) {

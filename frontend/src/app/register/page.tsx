@@ -771,13 +771,6 @@ export default function RegisterPage() {
                 Complete your account and borrower profile to support identity checks and future loan assessment.
               </p>
 
-              { /* <div className="mt-6 flex items-start gap-3 border border-[#E9DFC9] bg-[#F8F5ED] px-3.5 py-3 text-[10px] leading-5 text-[#776747]">
-                <Info size={15} className="mt-0.5 shrink-0" />
-                <p>
-                  <strong>Hackathon verification demo.</strong> EmailJS and 2Factor are reached through same-origin Next.js routes. If a provider is unavailable, a clearly labelled local demo OTP is shown; no message is sent in that fallback. {DEMO_AUTH_ENABLED ? "Demo authentication is enabled, so registration creates a local demo session and does not persist a backend account." : "Registration sends only the fields allowed by the backend contract. If the backend cannot be reached, the registration payload is logged and a local demo session is created."} StampMitra sandbox responses use synthetic fixtures. The backend does not store provider references or verification flags through this registration API.
-                </p>
-              </div> */}
-
               <form onSubmit={handleSubmit} className="mt-7 space-y-8">
                 <section>
                   <div className="mb-4 flex items-center justify-between border-b border-[#E7E2D9] pb-2.5">
@@ -837,7 +830,7 @@ export default function RegisterPage() {
                     <section>
                       <div className="mb-3 flex items-center justify-between border-b border-[#EEE8DF] pb-2"><h3 className="text-[12px] font-bold text-[#0B162C]">02 · Identity and address</h3><span className="text-[10px] text-[#8992A1]">Borrower profile</span></div>
                       <div className="mb-4 border border-[#E5DDCC] bg-[#F8F6F0] p-3">
-                        <label className="flex cursor-pointer items-start gap-2 text-[10px] leading-5 text-[#66552F]"><input type="checkbox" checked={identityConsent} onChange={(event) => setIdentityConsent(event.target.checked)} className="mt-1 accent-[#9A742F]" /><span><strong>Consent to identity verification:</strong> I authorise UdyamFlow to send the PAN, GSTIN and bank details I enter to StampMitra for sandbox verification. I understand sandbox responses are synthetic test results, not real government or bank confirmation.</span></label>
+                        <label className="flex cursor-pointer items-start gap-2 text-[10px] leading-5 text-[#66552F]"><input type="checkbox" checked={identityConsent} onChange={(event) => setIdentityConsent(event.target.checked)} className="mt-1 accent-[#9A742F]" /><span><strong>Consent to identity verification:</strong> I authorise UdyamFlow to send the PAN, GSTIN and bank details I enter to StampMitra for sandbox verification.</span></label>
                         {!identityConsent && <p className="mt-1 text-[9px] text-[#8A682C]">Accept this consent to enable the verification buttons.</p>}
                       </div>
                       <div className="grid gap-4 sm:grid-cols-2">
@@ -863,7 +856,7 @@ export default function RegisterPage() {
                         </div>
                         <div className="sm:col-span-2 border border-[#DED9CF] bg-[#FAF9F6] p-3">
                           <div className="mb-2 flex items-center justify-between gap-2"><h4 className="text-[11px] font-bold text-[#0B162C]">Bank account verification</h4><span className="text-[9px] text-[#8992A1]">Optional at signup</span></div>
-                          <p className="mb-3 text-[9px] leading-4 text-[#8992A1]">Test beneficiary account and name matching through StampMitra sandbox. The current backend registration contract does not store bank-account details; this check is a demo-only preview.</p>
+                          {/* <p className="mb-3 text-[9px] leading-4 text-[#8992A1]">Test beneficiary account and name matching through StampMitra sandbox. The current backend registration contract does not store bank-account details; this check is a demo-only preview.</p> */}
                           <div className="mb-3 flex flex-wrap gap-2">
                             <button type="button" onClick={() => { setBankAccountNumber("900000000001"); setBankIfsc("SNDB0000001"); setBankAccountName("Ravi Kumar"); setBankCheck(null); }} className="text-[9px] font-semibold text-[#8A682C] underline">Fill valid sandbox sample</button>
                             <button type="button" onClick={() => { setBankAccountNumber("900000000002"); setBankIfsc("SNDB0000001"); setBankAccountName("Ravi Kumar"); setBankCheck(null); }} className="text-[9px] font-semibold text-[#8A682C] underline">Fill invalid-account sample</button>
@@ -890,9 +883,6 @@ export default function RegisterPage() {
                         <div><label className={labelClass} htmlFor="state">State</label><select id="state" name="state" defaultValue="" className={inputClass}><option value="" disabled>Select state</option>{["Andhra Pradesh","Arunachal Pradesh","Assam","Bihar","Chhattisgarh","Goa","Gujarat","Haryana","Himachal Pradesh","Jharkhand","Karnataka","Kerala","Madhya Pradesh","Maharashtra","Manipur","Meghalaya","Mizoram","Nagaland","Odisha","Punjab","Rajasthan","Sikkim","Tamil Nadu","Telangana","Tripura","Uttar Pradesh","Uttarakhand","West Bengal","Delhi","Jammu and Kashmir","Ladakh","Puducherry"].map((state) => <option key={state} value={state}>{state}</option>)}</select></div>
                         <div><label className={labelClass} htmlFor="postalCode">PIN code</label><div className="relative"><MapPin size={15} className="absolute left-3.5 top-[22px] text-[#8992A1]" /><input id="postalCode" name="postalCode" inputMode="numeric" pattern="[1-9][0-9]{5}" maxLength={6} placeholder="6-digit PIN (optional)" className={`${inputClass} pl-10`} /></div></div>
                       </div>
-                      { /* <div className="mt-4 border border-[#E9DFC9] bg-[#F8F2E7] p-3 text-[10px] leading-5 text-[#776747]">
-                        <strong className="text-[#6E542B]">Aadhaar:</strong> Do not enter your full Aadhaar number here. Complete Aadhaar identity verification later through a consent-based UIDAI Secure QR / offline e-KYC flow. A 12-digit number and Verhoeff checksum only detect some typing errors; they do not prove that the Aadhaar belongs to you.
-                      </div> */ }
                     </section>
 
                     <section>
@@ -921,9 +911,7 @@ export default function RegisterPage() {
                 <section>
                   <div className="mb-3 border-b border-[#EEE8DF] pb-2"><h3 className="text-[12px] font-bold text-[#0B162C]">04 · Privacy and verification permissions</h3></div>
                   <label className="flex cursor-pointer items-start gap-3 text-[10px] leading-5 text-[#596477]"><input type="checkbox" checked={privacyAccepted} onChange={(event) => setPrivacyAccepted(event.target.checked)} className="mt-1 accent-[#9A742F]" /><span>I have read and accept the UdyamFlow Privacy Notice and understand how my registration information will be used and protected.</span></label>
-                  { /* <div className="mt-3 border border-[#E2DDD4] bg-[#F8F7F3] p-3 text-[10px] leading-5 text-[#737C8B]">
-                    <strong className="text-[#344057]">Credit-bureau consent is separate.</strong> This registration does not authorise a CIBIL inquiry. UdyamFlow must show the specific lender, purpose, data requested and applicable notice and obtain your explicit consent at the time of a loan application before requesting a report.
-                  </div> */ }
+            
                 </section>
 
                 {formMessage && <div role="alert" aria-live="polite" className="border border-[#E5DED2] bg-[#F5F1E9] p-3 text-[10px] leading-5 text-[#596477]">{formMessage}</div>}

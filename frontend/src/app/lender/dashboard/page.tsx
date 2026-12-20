@@ -16,13 +16,12 @@ import {
   Wallet,
 } from "lucide-react";
 import { useAuth } from "../../../components/auth/AuthProvider";
-import { getDemoLenderApplications } from "../../../lib/lender/demo-portfolio";
 import {
   getLenderApplications,
   getLenderDashboard,
-  PENDING_LOAN_STATUSES,
   type LoanRecord,
 } from "../../../lib/api/udyamflow";
+import { getSharedLoanApplications, mergeLoanRecords, SHARED_LOAN_APPLICATIONS_EVENT } from "../../../lib/borrower/workspace";
 
 const money = (value: number) => new Intl.NumberFormat("en-IN", {
   style: "currency",
@@ -49,38 +48,51 @@ export default function LenderDashboardPage() {
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
+    const localApplications = getSharedLoanApplications();
+    const localPending = localApplications.filter((loan) => loan.status === "PENDING_LENDER_DECISION");
+    const localStatusCounts = localApplications.reduce<Record<string, number>>((counts, loan) => {
+      counts[loan.status] = (counts[loan.status] || 0) + 1;
+      return counts;
+    }, {});
+    const localRequestedTotal = localApplications.reduce((sum, loan) => sum + (Number(loan.requestedAmount) || 0), 0);
+    const localSummary = {
+      totalApplications: localApplications.length,
+      pendingApplications: localPending.length,
+      requestedAmount: {
+        total: localRequestedTotal,
+        averagePerApplication: localApplications.length ? localRequestedTotal / localApplications.length : 0,
+      },
+      applicationsByStatus: localStatusCounts,
+    };
+
     try {
       if (isDemoSession) {
-        const portfolio = getDemoLenderApplications();
-        const pending = portfolio.filter((loan) => loan.status === "PENDING_LENDER_DECISION");
-        const totalRequested = portfolio.reduce((sum, loan) => sum + (Number(loan.requestedAmount) || 0), 0);
-        const applicationsByStatus = portfolio.reduce<Record<string, number>>((counts, loan) => {
-          const status = String(loan.status || "UNKNOWN");
-          counts[status] = (counts[status] || 0) + 1;
-          return counts;
-        }, {});
-        setDashboard({
-          totalApplications: portfolio.length,
-          pendingApplications: pending.length,
-          requestedAmount: { total: totalRequested, averagePerApplication: portfolio.length ? Math.round(totalRequested / portfolio.length) : 0 },
-          applicationsByStatus,
-        });
-        setApplications(pending.slice(0, 6));
+        setDashboard(localSummary);
+        setApplications(localPending.slice(0, 6));
       } else {
-        const [summary, queue] = await Promise.all([
-          getLenderDashboard(authorizedFetch),
-          // The API filters by one status, so fetch the newest and keep every pending status
-          // (SUBMITTED / ASSESSED / PENDING_LENDER_DECISION), matching the "Pending decisions" count.
-          getLenderApplications(authorizedFetch, {
-            page: 1,
-            limit: 50,
-            sortBy: "applicationDate",
-            order: "desc",
-          }),
-        ]);
-        setDashboard(asRecord(summary.data));
-        const rows = Array.isArray(queue.data) ? queue.data : [];
-        setApplications(rows.filter((loan) => (PENDING_LOAN_STATUSES as readonly string[]).includes(String(loan.status))).slice(0, 6));
+        try {
+          const [summary, queue] = await Promise.all([
+            getLenderDashboard(authorizedFetch),
+            getLenderApplications(authorizedFetch, {
+              page: 1,
+              limit: 6,
+              status: "PENDING_LENDER_DECISION",
+              sortBy: "applicationDate",
+              order: "desc",
+            }),
+          ]);
+          const apiRows = Array.isArray(queue.data) ? queue.data : [];
+          const combined = mergeLoanRecords(localPending, apiRows);
+          setApplications(combined.slice(0, 6));
+          setDashboard(localApplications.length ? localSummary : asRecord(summary.data));
+        } catch (cause) {
+          if (localApplications.length) {
+            setDashboard(localSummary);
+            setApplications(localPending.slice(0, 6));
+          } else {
+            throw cause;
+          }
+        }
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to load lender dashboard.");
@@ -90,17 +102,15 @@ export default function LenderDashboardPage() {
   }, [authorizedFetch, isDemoSession]);
 
   useEffect(() => { void load(); }, [load]);
-
   useEffect(() => {
-    if (!isDemoSession) return;
     const refresh = () => { void load(); };
+    window.addEventListener(SHARED_LOAN_APPLICATIONS_EVENT, refresh);
     window.addEventListener("storage", refresh);
-    window.addEventListener("udyamflow:demo-applications-updated", refresh);
     return () => {
+      window.removeEventListener(SHARED_LOAN_APPLICATIONS_EVENT, refresh);
       window.removeEventListener("storage", refresh);
-      window.removeEventListener("udyamflow:demo-applications-updated", refresh);
     };
-  }, [isDemoSession, load]);
+  }, [load]);
 
   const statusCounts = asRecord(dashboard?.applicationsByStatus);
   const requestedAmount = asRecord(dashboard?.requestedAmount);
@@ -146,14 +156,14 @@ export default function LenderDashboardPage() {
 
           <section className="grid gap-5 2xl:grid-cols-[1.25fr_.75fr]">
             <article className="border border-[#E5DED2] bg-white">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DED2] p-5"><div><p className="text-[9px] font-bold uppercase tracking-[.14em] text-[#9A742F]">Priority queue</p><h2 className="mt-2 text-[14px] font-semibold text-[#0B162C]">Applications awaiting your decision</h2><p className="mt-1 text-[9px] text-[#8992A1]">Latest borrower submissions and applications awaiting review</p></div><Link href="/lender/applications" className="inline-flex items-center gap-2 text-[10px] font-semibold text-[#94702B] hover:text-[#0B162C]">Open queue <ArrowUpRight size={13} /></Link></div>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5DED2] p-5"><div><p className="text-[9px] font-bold uppercase tracking-[.14em] text-[#9A742F]">Priority queue</p><h2 className="mt-2 text-[14px] font-semibold text-[#0B162C]">Applications awaiting your decision</h2><p className="mt-1 text-[9px] text-[#8992A1]">Borrower submissions saved in this browser</p></div><Link href="/lender/applications" className="inline-flex items-center gap-2 text-[10px] font-semibold text-[#94702B] hover:text-[#0B162C]">Open queue <ArrowUpRight size={13} /></Link></div>
               {applications.length ? <div className="divide-y divide-[#EEEAE3]">{applications.map((loan) => { const review = asRecord(loan.review); const borrower = asRecord(review.borrower); return <Link key={loan.id} href="/lender/applications" className="flex flex-col gap-3 px-5 py-4 transition hover:bg-[#FCF9F4] sm:flex-row sm:items-center sm:justify-between"><div className="min-w-0"><p className="text-[9px] font-bold text-[#94702B]">{loan.loanNumber || loan.id}</p><p className="mt-1 truncate text-[12px] font-semibold text-[#0B162C]">{String(borrower.businessName || loan.product?.name || "Loan application")}</p><p className="mt-1 truncate text-[9px] text-[#8992A1]">{loan.purpose || "Purpose not supplied"} · {dateLabel(loan.applicationDate)}</p></div><div className="flex items-center justify-between gap-4 sm:flex-col sm:items-end"><p className="text-[12px] font-semibold text-[#0B162C]">{money(loan.requestedAmount)}</p><span className="text-[9px] font-semibold text-[#94702B]">{String(loan.assessmentStatus || "ASSESSMENT STATUS UNAVAILABLE").replaceAll("_", " ")}</span></div></Link>; })}</div> : <div className="px-5 py-12 text-center"><BadgeCheck size={22} className="mx-auto text-[#94702B]" /><p className="mt-3 text-[12px] font-semibold text-[#0B162C]">No pending applications returned</p><p className="mt-1 text-[10px] text-[#8992A1]">New applications assigned to this lender will appear here.</p></div>}
             </article>
 
             <article className="border border-[#E5DED2] bg-white p-5">
               <div className="flex items-center justify-between"><div><p className="text-[9px] font-bold uppercase tracking-[.14em] text-[#9A742F]">Portfolio health</p><h2 className="mt-2 text-[14px] font-semibold text-[#0B162C]">Status distribution</h2></div><Activity size={17} className="text-[#9A742F]" /></div>
               {statuses.length ? <div className="mt-6 space-y-4">{statuses.map(([status, count]) => <div key={status}><div className="mb-2 flex items-center justify-between gap-3"><span className="text-[9px] font-medium text-[#697386]">{status.replaceAll("_", " ")}</span><span className="text-[10px] font-semibold text-[#0B162C]">{count}</span></div><div className="h-2 overflow-hidden bg-[#F1EEE8]"><div className="h-full bg-[#B58C43]" style={{ width: `${Math.max(2, (count / largestStatusCount) * 100)}%` }} /></div></div>)}</div> : <div className="mt-6 border border-dashed border-[#E5DED2] p-6 text-center"><p className="text-[10px] text-[#8992A1]">Status distribution was not included in the dashboard response.</p></div>}
-              <div className="mt-6 border-t border-[#EEEAE3] pt-4"><div className="flex items-center justify-between gap-3"><p className="text-[10px] text-[#697386]">Portfolio visibility</p><span className="inline-flex items-center gap-1 text-[9px] font-semibold text-[#276447]"><span className="h-1.5 w-1.5 rounded-full bg-[#4E9A6B]" /> Backend scoped</span></div><p className="mt-2 text-[9px] leading-5 text-[#8992A1]">Metrics represent records visible to the authenticated lender. No platform-wide or synthetic figures are added.</p></div>
+              <div className="mt-6 border-t border-[#EEEAE3] pt-4"><div className="flex items-center justify-between gap-3"><p className="text-[10px] text-[#697386]">Portfolio visibility</p><span className="inline-flex items-center gap-1 text-[9px] font-semibold text-[#276447]"><span className="h-1.5 w-1.5 rounded-full bg-[#4E9A6B]" /> Browser-local</span></div><p className="mt-2 text-[9px] leading-5 text-[#8992A1]">Metrics summarize the applications available in this browser. Local submissions remain available even when the backend is offline.</p></div>
             </article>
           </section>
 

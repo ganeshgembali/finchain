@@ -19,8 +19,7 @@ import {
   LoaderCircle,
 } from "lucide-react";
 import { useAuth } from "../../../../components/auth/AuthProvider";
-import { borrowerProducts, createLocalLoan, getBorrowerWorkspace, updateBorrowerWorkspace } from "../../../../lib/borrower/workspace";
-import { saveDemoBorrowerApplication } from "../../../../lib/lender/demo-portfolio";
+import { borrowerProducts, createLocalLoan, getBorrowerWorkspace, saveSharedLoanApplication, updateBorrowerWorkspace } from "../../../../lib/borrower/workspace";
 import {
   getBorrowerProfile,
   getLoanProducts,
@@ -143,23 +142,22 @@ export default function NewLoanApplicationPage() {
           getBorrowerProfile(authorizedFetch),
         ]);
         if (!active) return;
-        const activeProducts = productResponse.data.filter((product) => product.isActive !== false);
-        setProfile(profileResponse.data);
-        if (!activeProducts.length) {
-          // Only backend products can be submitted; sample product ids would be rejected (404).
-          setProducts([]);
-          setLoadError("No loan products are available yet. An administrator must create or activate a product (for local setup: npm run seed:demo in backend/api).");
-          return;
-        }
+        const available = productResponse.data.filter((product) => product.isActive !== false);
+        const activeProducts = available.length ? available : borrowerProducts;
         setProducts(activeProducts);
+        setProfile(profileResponse.data);
         const preferred = activeProducts.find((product) => product.productId === "SMALL-BIZ") ?? activeProducts[0];
         setValue("productId", preferred.productId);
         setValue("requestedAmount", Math.min(Math.max(100000, preferred.minimumAmount), preferred.maximumAmount));
         setValue("tenureMonths", String(Math.min(Math.max(12, preferred.minimumTenureMonths), preferred.maximumTenureMonths)));
-      } catch (cause) {
+      } catch {
         if (!active) return;
-        setProducts([]);
-        setLoadError(`Loan products or your business profile could not be loaded, so an application cannot be submitted right now. ${errorMessage(cause)}`);
+        setProducts(borrowerProducts);
+        setProfile(local.profile);
+        const preferred = borrowerProducts[0];
+        setValue("productId", preferred.productId);
+        setValue("requestedAmount", Math.min(Math.max(100000, preferred.minimumAmount), preferred.maximumAmount));
+        setValue("tenureMonths", String(Math.min(Math.max(12, preferred.minimumTenureMonths), preferred.maximumTenureMonths)));
       } finally {
         if (active) setIsLoading(false);
       }
@@ -197,8 +195,13 @@ export default function NewLoanApplicationPage() {
     try {
       const purpose = `${application.purposeCategory}: ${application.purposeDetails}`.trim();
       const cibilScore = application.cibilScore?.trim() ? Number(application.cibilScore) : undefined;
+      const ownerId = user?.id || user?.email || "guest";
+      const ownerEmail = user?.email || "";
+      const borrowerName = user?.name || profile?.businessName || "Borrower";
       let loan: LoanRecord;
       let message = "Your application has been submitted and is ready to track.";
+      let submissionResponse: Record<string, unknown>;
+
       if (isDemoSession) {
         loan = createLocalLoan({
           product: selectedProduct,
@@ -207,27 +210,93 @@ export default function NewLoanApplicationPage() {
           purpose,
           ...(cibilScore !== undefined ? { cibilScore } : {}),
         });
+        submissionResponse = { data: loan, message, source: "LOCAL_STORAGE" };
+        message = "Application saved successfully. You can track it here and the lender can review it from the lender account on this browser.";
       } else {
-        // Real accounts: the application exists only once the backend has saved it. Any
-        // failure is shown to the borrower (outer catch) instead of faking a local submission.
-        const result = await submitLoanApplication(authorizedFetch, {
-          productId: application.productId,
-          requestedAmount: application.requestedAmount,
-          tenureMonths: Number(application.tenureMonths),
-          purpose,
-          ...(cibilScore !== undefined ? { cibilScore } : {}),
-        });
-        loan = result.data;
-        message = result.message || message;
+        try {
+          // Keep the exact API submission result locally so the borrower can still
+          // track it and the lender can review it without depending on another API read.
+          const result = await submitLoanApplication(authorizedFetch, {
+            productId: application.productId,
+            requestedAmount: application.requestedAmount,
+            tenureMonths: Number(application.tenureMonths),
+            purpose,
+            ...(cibilScore !== undefined ? { cibilScore } : {}),
+          });
+          loan = result.data;
+          submissionResponse = {
+            ...(result as unknown as Record<string, unknown>),
+            source: "API_RESPONSE",
+          };
+          message = result.message || message;
+        } catch (cause) {
+          // The backend is not required for the local demo journey. If it is
+          // unavailable, preserve the attempted response/error and save a usable record.
+          loan = createLocalLoan({
+            product: selectedProduct,
+            requestedAmount: application.requestedAmount,
+            tenureMonths: Number(application.tenureMonths),
+            purpose,
+            ...(cibilScore !== undefined ? { cibilScore } : {}),
+          });
+          submissionResponse = {
+            data: loan,
+            message: "The API submission could not be completed; the application was saved locally.",
+            source: "LOCAL_STORAGE_FALLBACK",
+            error: cause instanceof Error ? cause.message : String(cause),
+          };
+          message = "The application has been saved locally and is visible to both borrower and lender accounts in this browser.";
+        }
       }
-      updateBorrowerWorkspace(user?.id || user?.email || "guest", (current) => ({
+
+      const borrowerProfile = profile || getBorrowerWorkspace(ownerId).profile;
+      const existingReview = loan.review && typeof loan.review === "object" ? loan.review as Record<string, unknown> : {};
+      const existingBorrower = existingReview.borrower && typeof existingReview.borrower === "object" ? existingReview.borrower as Record<string, unknown> : {};
+      const existingFinancials = existingReview.financials && typeof existingReview.financials === "object" ? existingReview.financials as Record<string, unknown> : {};
+      const sharedLoan = {
+        ...loan,
+        _localOnly: true as const,
+        borrowerId: loan.borrowerId || borrowerProfile.userId || ownerId,
+        borrowerOwnerId: ownerId,
+        borrowerOwnerEmail: ownerEmail,
+        borrowerName,
+        borrowerProfileSnapshot: borrowerProfile,
+        submissionResponse,
+        review: {
+          ...existingReview,
+          borrower: {
+            ...existingBorrower,
+            id: borrowerProfile.userId || ownerId,
+            name: borrowerName,
+            email: ownerEmail,
+            phone: user?.mobile || existingBorrower.phone,
+            businessName: borrowerProfile.businessName,
+            businessType: borrowerProfile.businessType,
+            yearsOperating: borrowerProfile.yearsOperating,
+            city: borrowerProfile.city,
+            state: borrowerProfile.state,
+            panMasked: borrowerProfile.panMasked,
+            gstinMasked: borrowerProfile.gstinMasked,
+          },
+          financials: {
+            ...existingFinancials,
+            monthlyRevenue: borrowerProfile.monthlyRevenue,
+            monthlyBusinessExpenses: borrowerProfile.monthlyBusinessExpenses,
+            existingMonthlyEmi: borrowerProfile.existingMonthlyEmi,
+            estimatedMonthlyCashFlow: borrowerProfile.estimatedMonthlyCashFlow,
+          },
+          cibil: loan.cibil || existingReview.cibil,
+          risk: loan.risk || existingReview.risk,
+        },
+      };
+
+      // One shared browser-local source of truth feeds both roles.
+      saveSharedLoanApplication(sharedLoan);
+      updateBorrowerWorkspace(ownerId, (current) => ({
         ...current,
-        loans: [loan, ...current.loans.filter((item) => item.id !== loan.id)],
+        loans: [sharedLoan, ...current.loans.filter((item) => item.id !== sharedLoan.id)],
       }));
-      if (isDemoSession) {
-        saveDemoBorrowerApplication(loan, user, profile);
-      }
-      setSubmittedLoan(loan);
+      setSubmittedLoan(sharedLoan);
       setSubmissionMessage(message);
       setStep("submitted");
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -398,14 +467,14 @@ export default function NewLoanApplicationPage() {
                     </div>
                   </section>
 
-                  <section className="border border-[#E5DED2] bg-white p-5 sm:p-8 hidden">
+                  <section className="border border-[#E5DED2] bg-white p-5 sm:p-8">
                     <SectionHeading number="03" title="Optional CIBIL score" description="This is borrower-provided information. It is not a bureau inquiry and is not used by the current ML feature vector." />
                     <div className="max-w-[360px]">
                       <label className={labelClass}>CIBIL score (300–900)</label>
                       <input type="number" inputMode="numeric" min="300" max="900" step="1" {...register("cibilScore")} className={inputClass} placeholder="Leave blank if unavailable" />
                       <FieldError>{errors.cibilScore?.message}</FieldError>
                     </div>
-                    {/* <p className="mt-4 flex items-start gap-2 border border-[#E9DFC9] bg-[#FBF7EF] p-3 text-[10px] leading-5 text-[#776747]"><Info size={14} className="mt-0.5 shrink-0" />Any score entered is stored as BORROWER_PROVIDED / UNVERIFIED. UdyamFlow does not fetch a CIBIL report and this value does not change the model prediction.</p> */}
+                    <p className="mt-4 flex items-start gap-2 border border-[#E9DFC9] bg-[#FBF7EF] p-3 text-[10px] leading-5 text-[#776747]"><Info size={14} className="mt-0.5 shrink-0" />Any score entered is stored as BORROWER_PROVIDED / UNVERIFIED. UdyamFlow does not fetch a CIBIL report and this value does not change the model prediction.</p>
                   </section>
 
                   <div className="flex flex-col-reverse justify-between gap-3 sm:flex-row sm:items-center">
@@ -427,7 +496,7 @@ export default function NewLoanApplicationPage() {
                         <div><p className="text-[9px] text-[#697386]">Requested amount</p><p className="mt-1 text-[18px] font-semibold">{formatINR(application.requestedAmount)}</p></div>
                         <div><p className="text-[9px] text-[#697386]">Tenure</p><p className="mt-1 text-[12px] font-semibold">{application.tenureMonths} months</p></div>
                         <div className="sm:col-span-2"><p className="text-[9px] text-[#697386]">Purpose</p><p className="mt-1 text-[12px] leading-6">{application.purposeCategory}: {application.purposeDetails}</p></div>
-                        {/* <div><p className="text-[9px] text-[#697386]">CIBIL score</p><p className="mt-1 text-[12px] font-semibold">{application.cibilScore ? `${application.cibilScore} · BORROWER_PROVIDED / UNVERIFIED` : "Not provided"}</p></div> */}
+                        <div><p className="text-[9px] text-[#697386]">CIBIL score</p><p className="mt-1 text-[12px] font-semibold">{application.cibilScore ? `${application.cibilScore} · BORROWER_PROVIDED / UNVERIFIED` : "Not provided"}</p></div>
                         <div><p className="text-[9px] text-[#697386]">Profile cash flow (backend-derived)</p><p className="mt-1 text-[12px] font-semibold">{formatINR(cashFlow)}</p></div>
                       </div>
                     )}

@@ -68,33 +68,7 @@ export const borrowerProducts: LoanProduct[] = [
 
 const daysAgo = (days: number) => new Date(Date.now() - days * 86400000).toISOString();
 
-/** Demo-auth users (NEXT_PUBLIC_ENABLE_DEMO_AUTH) have ids like "demo-borrower-001". */
-export function isDemoUserKey(userKey: string): boolean {
-  return userKey.startsWith("demo-");
-}
-
-/** Loans saved by the backend have MongoDB ObjectId ids; sample and local-only records do not. */
-export function isBackendLoan(loan: LoanRecord): boolean {
-  return typeof loan.id === "string" && /^[a-f0-9]{24}$/i.test(loan.id) && loan._localOnly !== true;
-}
-
-/** Real accounts start empty: their profile and loans come from the API, never from sample data. */
-function makeEmptyWorkspace(userKey: string): BorrowerWorkspace {
-  const profile: BorrowerProfile = {
-    id: "",
-    userId: userKey,
-    businessName: "",
-    businessType: "",
-    monthlyRevenue: 0,
-    monthlyBusinessExpenses: 0,
-    existingMonthlyEmi: 0,
-    estimatedMonthlyCashFlow: 0,
-  };
-  return { profile, loans: [], documents: [], repayments: [], updatedAt: new Date().toISOString() };
-}
-
 function makeDefaultWorkspace(userKey: string): BorrowerWorkspace {
-  if (!isDemoUserKey(userKey)) return makeEmptyWorkspace(userKey);
   const profile: BorrowerProfile = {
     id: `profile-${userKey}`,
     userId: userKey,
@@ -190,28 +164,24 @@ export function getBorrowerWorkspace(userKey: string): BorrowerWorkspace {
   try {
     const raw = window.localStorage.getItem(storageKey(userKey));
     if (!raw) {
-      window.localStorage.setItem(storageKey(userKey), JSON.stringify(fallback));
-      return fallback;
+      const initial = {
+        ...fallback,
+        loans: mergeLoanRecords(getSharedLoanApplicationsForBorrower(userKey), fallback.loans),
+      };
+      window.localStorage.setItem(storageKey(userKey), JSON.stringify(initial));
+      return initial;
     }
     const parsed = JSON.parse(raw) as Partial<BorrowerWorkspace>;
-    if (!isDemoUserKey(userKey)) {
-      // Earlier builds seeded every account with sample loans and could save local-only
-      // "submitted" loans that never reached the backend. Real accounts keep only backend records.
-      const storedProfile = parsed.profile as BorrowerProfile | undefined;
-      return {
-        ...fallback,
-        ...parsed,
-        profile: storedProfile && !String(storedProfile.id || "").startsWith("profile-") ? storedProfile : fallback.profile,
-        loans: Array.isArray(parsed.loans) ? parsed.loans.filter(isBackendLoan) : [],
-        documents: Array.isArray(parsed.documents) ? parsed.documents : [],
-        repayments: Array.isArray(parsed.repayments) ? parsed.repayments : [],
-      };
-    }
     return {
       ...fallback,
       ...parsed,
       profile: { ...fallback.profile, ...(parsed.profile || {}) },
-      loans: Array.isArray(parsed.loans) && parsed.loans.length ? parsed.loans : fallback.loans,
+      // The shared application store is authoritative for submissions and lender decisions.
+      // This lets the same browser show the same record after switching from borrower to lender.
+      loans: mergeLoanRecords(
+        getSharedLoanApplicationsForBorrower(userKey),
+        Array.isArray(parsed.loans) ? parsed.loans : fallback.loans,
+      ),
       documents: Array.isArray(parsed.documents) ? parsed.documents : [],
       repayments: Array.isArray(parsed.repayments) ? parsed.repayments : [],
     };
@@ -285,4 +255,94 @@ export function mergeLoanRecords(primary: LoanRecord[], secondary: LoanRecord[])
     seen.add(key);
     return true;
   }).sort((a, b) => new Date(b.applicationDate || 0).getTime() - new Date(a.applicationDate || 0).getTime());
+}
+
+
+/** Shared browser-local queue used when the backend is unavailable or intentionally bypassed. */
+const SHARED_LOAN_APPLICATIONS_KEY = "udyamflow.shared.loan-applications.v1";
+export const SHARED_LOAN_APPLICATIONS_EVENT = "udyamflow:shared-loan-applications-updated";
+
+export type SharedLoanApplication = LoanRecord & {
+  _localOnly: true;
+  borrowerOwnerId: string;
+  borrowerOwnerEmail: string;
+  borrowerName: string;
+  borrowerProfileSnapshot: BorrowerProfile;
+  submissionResponse: Record<string, unknown>;
+  decision?: {
+    decision: "APPROVE" | "REJECT";
+    status: "APPROVED" | "REJECTED";
+    approvedAmount?: number;
+    notes: string;
+    decidedAt: string;
+    lenderName?: string;
+    lenderEmail?: string;
+  };
+};
+
+function readSharedLoanApplications(): SharedLoanApplication[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(SHARED_LOAN_APPLICATIONS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((item): item is SharedLoanApplication =>
+      Boolean(item && typeof item === "object" && typeof (item as LoanRecord).id === "string"),
+    ) : [];
+  } catch (error) {
+    console.error("Unable to read shared loan applications", error);
+    return [];
+  }
+}
+
+function writeSharedLoanApplications(applications: SharedLoanApplication[]) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(SHARED_LOAN_APPLICATIONS_KEY, JSON.stringify(applications));
+    window.dispatchEvent(new Event(SHARED_LOAN_APPLICATIONS_EVENT));
+  } catch (error) {
+    console.error("Unable to save shared loan applications", error);
+    throw new Error("This browser could not save the application. Check available local storage space and try again.");
+  }
+}
+
+export function getSharedLoanApplications(): SharedLoanApplication[] {
+  return readSharedLoanApplications().sort((a, b) =>
+    new Date(b.applicationDate || 0).getTime() - new Date(a.applicationDate || 0).getTime(),
+  );
+}
+
+export function getSharedLoanApplicationsForBorrower(userKey: string): SharedLoanApplication[] {
+  const normalized = String(userKey || "").trim().toLowerCase();
+  if (!normalized) return [];
+  return getSharedLoanApplications().filter((loan) =>
+    String(loan.borrowerOwnerId || "").toLowerCase() === normalized ||
+    String(loan.borrowerOwnerEmail || "").toLowerCase() === normalized,
+  );
+}
+
+export function saveSharedLoanApplication(application: SharedLoanApplication): void {
+  const current = readSharedLoanApplications();
+  writeSharedLoanApplications([
+    application,
+    ...current.filter((item) => item.id !== application.id),
+  ]);
+}
+
+export function updateSharedLoanApplication(
+  loanId: string,
+  updater: (current: SharedLoanApplication) => SharedLoanApplication,
+): SharedLoanApplication | null {
+  const current = readSharedLoanApplications();
+  const index = current.findIndex((item) => item.id === loanId || item.loanNumber === loanId);
+  if (index < 0) return null;
+  const updated = updater(current[index]);
+  const next = [...current];
+  next[index] = updated;
+  writeSharedLoanApplications(next);
+  return updated;
+}
+
+export function isSharedLoanApplication(loan: LoanRecord): loan is SharedLoanApplication {
+  return loan._localOnly === true && typeof loan.borrowerOwnerId === "string";
 }
